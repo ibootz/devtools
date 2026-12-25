@@ -120,4 +120,14 @@ final class Base64EncodeTests: XCTestCase {
             }
         }
     }
+
+    func testDecodeKeepsLeadingByteOrderMark() throws {
+        // printf '\xef\xbb\xbfAB' | base64
+        let decoded = try Base64EncodeLogic.decode("77u/QUI=")
+        XCTAssertEqual(Array(decoded.utf8), [0xEF, 0xBB, 0xBF, 0x41, 0x42])
+        XCTAssertEqual(Base64EncodeLogic.encode(decoded), "77u/QUI=")
+        XCTAssertThrowsError(try Base64EncodeLogic.decode("77u//w==")) { error in
+            XCTAssertEqual(error as? Base64EncodeError, .invalidUTF8)
+        }
+    }
 }

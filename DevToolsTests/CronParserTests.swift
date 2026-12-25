@@ -390,4 +390,65 @@ final class CronParserTests: XCTestCase {
         XCTAssertEqual(tool.category, .inspector)
         XCTAssertEqual(tool.keywords, ["Cron", "Crontab", "定时"])
     }
+
+    func testHugeStepDoesNotOverflow() throws {
+        let expression = try CronParserLogic.parse("5/9223372036854775807 * */9223372036854775807 2/100 7/9")
+        XCTAssertEqual(expression.minute, [5])
+        XCTAssertEqual(expression.dayOfMonth, [1])
+        XCTAssertEqual(expression.month, [2])
+        XCTAssertEqual(expression.dayOfWeek, [0])
+    }
+
+    func testSignedNumbersAreRejected() {
+        for expression in ["+5 * * * *", "*/+5 * * * *", "-0 * * * *", "1-+5 * * * *", "0 0 L * *", "0 0 ? * *", "0 0 * * 5#2"] {
+            assertInvalidField(expression)
+        }
+    }
+
+    func testCRLFSeparatesFieldsLikeLF() throws {
+        XCTAssertEqual(try CronParserLogic.parse("0 0\r\n1 * *\r\n").expanded, "0 0 1 * *")
+    }
+
+    func testDaylightSavingTransitions() throws {
+        var newYork = Calendar(identifier: .gregorian)
+        newYork.timeZone = TimeZone(identifier: "America/New_York")!
+        func next(_ expression: String, _ start: String, _ count: Int) throws -> [String] {
+            try CronParserLogic.nextOccurrences(expression, from: isoDate(start), count: count, calendar: newYork).map(isoString)
+        }
+
+        // 2026-11-01 01:00–02:00 出现两遍：每小时都跑的任务在多出来的一小时里照常触发
+        XCTAssertEqual(try next("30 * * * *", "2026-11-01T05:00:00Z", 3), [
+            "2026-11-01T05:30:00Z", // 01:30 EDT
+            "2026-11-01T06:30:00Z", // 01:30 EST
+            "2026-11-01T07:30:00Z", // 02:30 EST
+        ])
+        // 从多出来的那一小时中间开始找
+        XCTAssertEqual(try next("*/20 * * * *", "2026-11-01T06:10:00Z", 3), [
+            "2026-11-01T06:20:00Z", "2026-11-01T06:40:00Z", "2026-11-01T07:00:00Z",
+        ])
+        // 固定时刻的任务只跑一次
+        XCTAssertEqual(try next("30 1 * * *", "2026-11-01T04:00:00Z", 2), [
+            "2026-11-01T05:30:00Z", "2026-11-02T06:30:00Z",
+        ])
+        // 2026-03-08 02:00–03:00 不存在，跳过
+        XCTAssertEqual(try next("30 2 * * *", "2026-03-08T00:00:00Z", 1), ["2026-03-09T06:30:00Z"])
+        XCTAssertEqual(try next("30 * * * *", "2026-03-08T06:00:00Z", 2), [
+            "2026-03-08T06:30:00Z", "2026-03-08T07:30:00Z",
+        ])
+    }
+
+    func testStepListsAndMonthEnd() throws {
+        // 期望值来自按 crontab(5) 独立实现的 python 逐分钟穷举
+        XCTAssertEqual(try CronParserLogic.parse("*/7 1-5,10 * * *").minute, [0, 7, 14, 21, 28, 35, 42, 49, 56])
+        XCTAssertEqual(try CronParserLogic.parse("*/7 1-5,10 * * *").hour, [1, 2, 3, 4, 5, 10])
+        XCTAssertEqual(
+            try CronParserLogic.nextOccurrences("0 0 31 * *", from: isoDate("2026-01-31T00:00:00Z"), count: 3, calendar: utcCalendar()).map(isoString),
+            ["2026-03-31T00:00:00Z", "2026-05-31T00:00:00Z", "2026-07-31T00:00:00Z"]
+        )
+        // 2100 年不是闰年
+        XCTAssertEqual(
+            try CronParserLogic.nextOccurrences("0 0 29 2 *", from: isoDate("2096-03-01T00:00:00Z"), count: 1, calendar: utcCalendar()).map(isoString),
+            ["2104-02-29T00:00:00Z"]
+        )
+    }
 }

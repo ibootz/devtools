@@ -51,4 +51,11 @@ final class ASCII2HexTests: XCTestCase {
             }
         }
     }
+
+    func testEncodeMultiByteWithEverySeparator() {
+        // python3: "é中😀".encode().hex(sep)
+        XCTAssertEqual(ASCII2HexLogic.encode("é中😀", separator: .none, uppercase: false), "c3a9e4b8adf09f9880")
+        XCTAssertEqual(ASCII2HexLogic.encode("é中😀", separator: .dash, uppercase: false), "c3-a9-e4-b8-ad-f0-9f-98-80")
+        XCTAssertEqual(ASCII2HexLogic.encode("é中😀", separator: .comma), "C3,A9,E4,B8,AD,F0,9F,98,80")
+    }
 }

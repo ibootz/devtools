@@ -172,12 +172,9 @@ enum HTMLEncodeLogic {
             let digits = body.dropFirst()
             let value: UInt32?
             if digits.hasPrefix("x") || digits.hasPrefix("X") {
-                let hex = digits.dropFirst()
-                guard !hex.isEmpty else { return nil }
-                value = UInt32(hex, radix: 16)
+                value = unsignedValue(digits.dropFirst(), radix: 16)
             } else {
-                guard !digits.isEmpty else { return nil }
-                value = UInt32(digits, radix: 10)
+                value = unsignedValue(digits, radix: 10)
             }
             guard let value, let scalar = Unicode.Scalar(value) else { return nil }
             return (scalar, consumed)
@@ -187,5 +184,11 @@ enum HTMLEncodeLogic {
             return (scalar, consumed)
         }
         return nil
+    }
+
+    /// `UInt32(_:radix:)` 会接受正负号，而数字实体只能由数字组成。
+    private static func unsignedValue(_ text: Substring, radix: Int) -> UInt32? {
+        guard text.first != "+", text.first != "-" else { return nil }
+        return UInt32(text, radix: radix)
     }
 }

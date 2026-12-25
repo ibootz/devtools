@@ -81,13 +81,11 @@ struct CronExpression: Equatable {
         guard !minutes.isEmpty, !hours.isEmpty else { return [] }
 
         // 截断到分钟并前进一分钟，得到严格晚于 start 的第一个候选分钟。
-        var startComponents = calendar.dateComponents([.year, .month, .day, .hour, .minute], from: start)
-        startComponents.second = 0
-        startComponents.nanosecond = 0
-        guard let truncated = calendar.date(from: startComponents),
-              let searchStart = calendar.date(byAdding: .minute, value: 1, to: truncated) else {
-            return []
-        }
+        // 直接在时间轴上截断：夏令时回拨时，由年月日时分反推会落到重复时刻的第一次。
+        let second = calendar.component(.second, from: start)
+        let searchStart = Date(
+            timeIntervalSinceReferenceDate: start.timeIntervalSinceReferenceDate.rounded(.down) - Double(second) + 60
+        )
         let searchComponents = calendar.dateComponents(
             [.year, .month, .day, .hour, .minute],
             from: searchStart
@@ -114,9 +112,24 @@ struct CronExpression: Equatable {
                 break
             }
             if year - startYear > maxYears { break }
+            guard let nextDay = calendar.date(byAdding: .day, value: 1, to: dayDate) else { break }
+            let nextDayStart = calendar.startOfDay(for: nextDay)
 
             if let dow = Self.weekdayIndex(fromCalendarWeekday: weekday),
                matchesDay(month: month, day: day, dayOfWeek: dow) {
+                // 夏令时回拨日有一段时刻出现两遍。cron(8)：每小时都跑的任务照常触发，其余任务只跑一次。
+                if hours.count == 24, nextDayStart.timeIntervalSince(dayDate) > 86_400 {
+                    var tick = Swift.max(dayDate, searchStart)
+                    while tick < nextDayStart {
+                        if self.minute.contains(calendar.component(.minute, from: tick)) {
+                            results.append(tick)
+                            if results.count >= count { return results }
+                        }
+                        tick += 60
+                    }
+                    dayDate = nextDayStart
+                    continue
+                }
                 let isSearchDay = year == searchComponents.year
                     && month == searchMonth
                     && day == searchDay
@@ -143,8 +156,7 @@ struct CronExpression: Equatable {
                     }
                 }
             }
-            guard let nextDay = calendar.date(byAdding: .day, value: 1, to: dayDate) else { break }
-            dayDate = calendar.startOfDay(for: nextDay)
+            dayDate = nextDayStart
         }
         return results
     }
@@ -200,7 +212,7 @@ enum CronParserLogic {
         }
 
         let fields = expanded
-            .split(whereSeparator: { $0 == " " || $0 == "\t" || $0 == "\n" })
+            .split(whereSeparator: { $0 == " " || $0 == "\t" || $0 == "\n" || $0 == "\r\n" })
             .map(String.init)
         guard fields.count == 5 else { throw CronParserError.wrongFieldCount(fields.count) }
 
@@ -279,10 +291,11 @@ enum CronParserLogic {
             if let slash = item.firstIndex(of: "/") {
                 base = String(item[..<slash])
                 let stepText = String(item[item.index(after: slash)...])
-                guard let parsedStep = Int(stepText), parsedStep > 0, !stepText.contains("/") else {
+                guard let parsedStep = unsignedInt(stepText), parsedStep > 0 else {
                     throw CronParserError.invalidField(field: name, value: item, reason: "步长必须是正整数")
                 }
-                step = parsedStep
+                // 步长超过取值范围时只命中起点；先夹住，避免累加溢出
+                step = Swift.min(parsedStep, max + 1)
                 hasStep = true
             }
             let range: ClosedRange<Int>
@@ -313,6 +326,12 @@ enum CronParserLogic {
         return result
     }
 
+    /// 只接受纯数字；`Int(_:)` 还会接受正负号。
+    private static func unsignedInt(_ text: String) -> Int? {
+        guard text.utf8.allSatisfy({ (0x30...0x39).contains($0) }) else { return nil }
+        return Int(text)
+    }
+
     private static func parseValue(
         _ raw: String,
         field: String,
@@ -328,7 +347,7 @@ enum CronParserLogic {
         if let names, let named = names[upper] {
             return named
         }
-        guard let value = Int(text) else {
+        guard let value = unsignedInt(text) else {
             throw CronParserError.invalidField(field: field, value: raw, reason: "不是有效的数字或名称")
         }
         guard value >= min, value <= max else {

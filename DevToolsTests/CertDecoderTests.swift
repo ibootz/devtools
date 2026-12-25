@@ -243,4 +243,32 @@ final class CertDecoderTests: XCTestCase {
         XCTAssertEqual(tool.category, .encoder)
         XCTAssertEqual(tool.keywords, ["Certificate", "X.509", "PEM", "证书"])
     }
+
+    func testOpenSSLCertificateWithDomainComponents() throws {
+        // openssl req -x509 -newkey ed25519 -subj "/DC=com/DC=example/UID=u1/CN=测试" -set_serial 0x1234
+        let pem = """
+        -----BEGIN CERTIFICATE-----
+        MIIBqjCCAVygAwIBAgICEjQwBQYDK2VwMFMxEzARBgoJkiaJk/IsZAEZFgNjb20x
+        FzAVBgoJkiaJk/IsZAEZFgdleGFtcGxlMRIwEAYKCZImiZPyLGQBAQwCdTExDzAN
+        BgNVBAMMBua1i+ivlTAgFw05OTEyMzEyMzU5NTlaGA85OTk5MTIzMTIzNTk1OVow
+        UzETMBEGCgmSJomT8ixkARkWA2NvbTEXMBUGCgmSJomT8ixkARkWB2V4YW1wbGUx
+        EjAQBgoJkiaJk/IsZAEBDAJ1MTEPMA0GA1UEAwwG5rWL6K+VMCowBQYDK2VwAyEA
+        PcLfGWf+lftP+2PZyj8uxJCV/iqGzmJCi6eUBE/i+P+jUjBQMB0GA1UdDgQWBBQy
+        tV7+urRFGx9LrKfWZXxNhxR4VDAPBgNVHRMBAf8EBTADAQH/MB4GA1UdEQQXMBWC
+        DWEuZXhhbXBsZS5jb22HBAoAAAEwBQYDK2VwA0EAmrmmCCYfa9tuwSUcG0klEfjA
+        otlPbe93OB7tLS/mutoT9xXZIfW1tYM5CzEZFqh0SzGE1hpuKwGB2/zf28WIBw==
+        -----END CERTIFICATE-----
+        """
+        let decoded = try CertDecoderLogic.decode(pem)
+        // DC 与 UID 是 RFC 4514 登记的属性短名
+        XCTAssertEqual(decoded.value(for: "Subject"), "DC=com, DC=example, UID=u1, CN=测试")
+        XCTAssertEqual(decoded.value(for: "Issuer"), "DC=com, DC=example, UID=u1, CN=测试")
+        XCTAssertEqual(decoded.serialNumber, "1234")
+        XCTAssertEqual(decoded.value(for: "Not Before"), "1999-12-31T23:59:59Z")
+        XCTAssertEqual(decoded.value(for: "Not After"), "9999-12-31T23:59:59Z")
+        XCTAssertEqual(decoded.value(for: "Signature Algorithm"), "Ed25519 (1.3.101.112)")
+        XCTAssertEqual(decoded.value(for: "Subject Alternative Name"), "DNS Name: a.example.com\nIP Address: 10.0.0.1")
+        // CRLF 换行的 PEM 结果相同
+        XCTAssertEqual(try CertDecoderLogic.decode(pem.replacingOccurrences(of: "\n", with: "\r\n")), decoded)
+    }
 }

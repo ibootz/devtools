@@ -65,7 +65,7 @@ enum Hex2ASCIILogic {
     static func decode(_ input: String) throws -> String {
         let bytes = try parseHexBytes(input)
         if bytes.isEmpty { return "" }
-        if let text = String(bytes: bytes, encoding: .utf8) {
+        if let text = String(strictUTF8: bytes) {
             return text
         }
         // 非合法 UTF-8：按 Latin-1 映射到 Unicode 标量

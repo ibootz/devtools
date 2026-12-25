@@ -74,4 +74,13 @@ final class URLEncodeTests: XCTestCase {
             }
         }
     }
+
+    func testDecodeKeepsLeadingByteOrderMark() throws {
+        // node: decodeURIComponent('%EF%BB%BFA') 的首个码点是 U+FEFF
+        for mode in URLEncodeMode.allCases {
+            let decoded = try URLEncodeLogic.decode("%EF%BB%BFA", mode: mode)
+            XCTAssertEqual(Array(decoded.unicodeScalars.map(\.value)), [0xFEFF, 0x41])
+            XCTAssertEqual(URLEncodeLogic.encode(decoded, mode: mode), "%EF%BB%BFA")
+        }
+    }
 }

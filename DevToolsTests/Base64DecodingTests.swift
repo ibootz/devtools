@@ -62,4 +62,14 @@ final class Base64DecodingTests: XCTestCase {
         assertThrows("a===", allowsExcessPadding: true, .invalidLength)
         assertThrows("YQ*=", allowsExcessPadding: true, .invalidCharacter("*"))
     }
+
+    func testUnicodeWhitespaceAndCombiningMarks() {
+        // 非 ASCII 空白与 ASCII 空白同样忽略
+        for text in ["SGVs\u{00A0}bG8=", "\u{3000}SGVsbG8", "SGVs\u{2028}bG8\u{0085}="] {
+            XCTAssertEqual(try Base64Decoding.decode(text), Data("Hello".utf8), text.debugDescription)
+        }
+        // 带组合附加符的字母、等号不是 Base64 字符，错误里带完整的字素簇
+        assertThrows("SGVsbG8\u{0301}", .invalidCharacter("8\u{0301}"))
+        assertThrows("YWJjZA=\u{0301}=", .invalidCharacter("=\u{0301}"))
+    }
 }

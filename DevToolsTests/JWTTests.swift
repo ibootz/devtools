@@ -406,4 +406,22 @@ final class JWTTests: XCTestCase {
         XCTAssertEqual(tool.category, .inspector)
         XCTAssertEqual(tool.keywords, ["JWT", "Debugger", "JSON Web Token", "签名", "令牌"])
     }
+
+    func testVerifyTokensSignedByReference() throws {
+        // 由 python3 hmac 签出，密钥与声明含非 ASCII
+        let hs384 = "eyJhbGciOiJIUzM4NCIsInR5cCI6IkpXVCJ9.eyJzdWIiOiLnlKjmiLciLCJwcmljZSI6My4xNH0.I7H0pHtcw_ISzlccp0mZ0FR57i_stuZ9AdJuiY1iWukq8fZ3f-SARwvIupj7zJ6T"
+        let hs512 = "eyJhbGciOiJIUzUxMiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiLnlKjmiLciLCJwcmljZSI6My4xNH0.3pf13OCsyDQD86rBAU8ejDhnbqowsrkZrAUUKZK2LH8PesElMDUlMaX5dLGnFTJ7PEkHw-_XcV1kQbsQ-JYoOw"
+        for token in [hs384, hs512] {
+            XCTAssertEqual(try JWTLogic.verifyHMAC(token, secret: "密钥").outcome, .valid)
+            XCTAssertEqual(try JWTLogic.verifyHMAC(token, secret: "密钥 ").outcome, .invalidSignature)
+            XCTAssertEqual(try JWTLogic.verifyHMAC(String(token.dropLast(4)), secret: "密钥").outcome, .invalidSignature)
+        }
+    }
+
+    func testPayloadDecimalsAreShownAsWritten() throws {
+        let payload = "{\"a\":3.14,\"b\":[1.1,{\"c\":99.99}],\"d\":-0.1,\"e\":1234567890.123,\"f\":0.30000000000000004,\"g\":12345678901234567890,\"h\":true,\"i\":null}"
+        let decoded = try JWTLogic.decode(makeToken(header: "{\"alg\":\"none\"}", payload: payload))
+        let compact = decoded.payloadJSON.filter { !$0.isWhitespace }
+        XCTAssertEqual(compact, payload)
+    }
 }

@@ -89,7 +89,7 @@ enum Base64EncodeLogic {
     /// 解码为 UTF-8 文本。容错空白、缺失的填充与 URL-safe 字母表；非法字符或非法填充抛错。
     static func decode(_ text: String) throws -> String {
         let data = try decodeToData(text)
-        guard let string = String(data: data, encoding: .utf8) else {
+        guard let string = String(strictUTF8: data) else {
             throw Base64EncodeError.invalidUTF8
         }
         return string

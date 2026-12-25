@@ -113,7 +113,7 @@ enum URLEncodeLogic {
             }
         }
 
-        guard let string = String(bytes: output, encoding: .utf8) else {
+        guard let string = String(strictUTF8: output) else {
             throw URLEncodeError.invalidUTF8
         }
         return string

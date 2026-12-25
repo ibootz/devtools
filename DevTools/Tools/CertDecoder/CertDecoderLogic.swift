@@ -142,6 +142,8 @@ enum CertDecoderLogic {
         "2.5.4.5": "serialNumber",
         "2.5.4.12": "title",
         "1.2.840.113549.1.9.1": "emailAddress",
+        "0.9.2342.19200300.100.1.1": "UID",
+        "0.9.2342.19200300.100.1.25": "DC",
     ]
 
     private static let algorithmNames: [String: String] = [

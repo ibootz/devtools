@@ -318,12 +318,29 @@ enum JWTLogic {
     private static func prettyJSON(_ object: [String: Any]) -> String? {
         guard JSONSerialization.isValidJSONObject(object),
               let data = try? JSONSerialization.data(
-                withJSONObject: object,
+                withJSONObject: shortestDecimals(object),
                 options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
               ) else {
             return nil
         }
         return String(data: data, encoding: .utf8)
+    }
+
+    /// JSONSerialization 把 3.14 写成 3.1400000000000001；换成能还原同一数值的最短十进制再输出。
+    private static func shortestDecimals(_ value: Any) -> Any {
+        if let dictionary = value as? [String: Any] {
+            return dictionary.mapValues(shortestDecimals)
+        }
+        if let array = value as? [Any] {
+            return array.map(shortestDecimals)
+        }
+        guard let number = value as? NSNumber, !(number is NSDecimalNumber), CFNumberIsFloatType(number) else {
+            return value
+        }
+        let double = number.doubleValue
+        guard double != double.rounded() else { return value }
+        let decimal = NSDecimalNumber(string: "\(double)", locale: Locale(identifier: "en_US_POSIX"))
+        return Double(decimal.stringValue) == double ? decimal : value
     }
 
     /// JWT NumericDate：JSON 数字（秒，可含小数）；布尔值不算数字。

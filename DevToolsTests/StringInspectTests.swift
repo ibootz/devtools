@@ -141,4 +141,8 @@ final class StringInspectTests: XCTestCase {
         XCTAssertEqual(try StringInspectLogic.urlDecode(unicode.urlEncoded), "你好")
         XCTAssertEqual(try StringInspectLogic.base64Decode(unicode.base64), "你好")
     }
+
+    func testBase64DecodeKeepsLeadingByteOrderMark() throws {
+        XCTAssertEqual(Array(try StringInspectLogic.base64Decode("77u/QUI=").utf8), [0xEF, 0xBB, 0xBF, 0x41, 0x42])
+    }
 }

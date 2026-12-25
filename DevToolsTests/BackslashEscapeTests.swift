@@ -102,4 +102,15 @@ final class BackslashEscapeTests: XCTestCase {
             }
         }
     }
+
+    func testEscapeUnicodeBoundaries() {
+        // python3: json.dumps("\x1f\x80é\uffff\U00010000\U0010ffff")
+        XCTAssertEqual(
+            BackslashEscapeLogic.escape(
+                "\u{1F}\u{80}é\u{FFFF}\u{10000}\u{10FFFF}",
+                options: BackslashEscapeOptions(escapeUnicodeNonASCII: true)
+            ),
+            "\\u001f\\u0080\\u00e9\\uffff\\ud800\\udc00\\udbff\\udfff"
+        )
+    }
 }

@@ -31,11 +31,8 @@ struct UnixTimeResult: Equatable {
 /// 纯函数：解析、自动识别、相对时间、输出格式化。
 enum UnixTimeParser {
 
-    /// 四则算式白名单：只允许数字与 + - * /
-    static let expressionPattern = "^[0-9]+([+\\-*/][0-9]+)*$"
-    private static let expressionRegex = try! NSRegularExpression(pattern: expressionPattern)
-    /// 除数为 0（NSExpression 会静默返回 0，需显式判为非法）
-    private static let divisionByZeroRegex = try! NSRegularExpression(pattern: "/0+(?=[+\\-*/]|$)")
+    /// 系统公历能正确换算的秒数范围（公元前 4713 年至公元 506713 年）；超出后日期会被夹到边界。
+    private static let supportedSeconds = -210_866_760_000.0...15_928_153_804_800.0
 
     /// 6 个自定义格式（Other formats (local)）
     static let otherFormatStrings = [
@@ -69,19 +66,106 @@ enum UnixTimeParser {
 
     /// 数字或四则算式 → Double
     static func numericValue(_ text: String) -> Double? {
-        let range = NSRange(text.startIndex..., in: text)
-        if expressionRegex.firstMatch(in: text, range: range) != nil {
-            if divisionByZeroRegex.firstMatch(in: text, range: range) != nil { return nil }
-            if let value = NSExpression(format: text).expressionValue(with: nil, context: nil) as? NSNumber {
-                return value.doubleValue
+        evaluate(text) ?? Double(text)
+    }
+
+    /// 只含数字与 + - * / 的算式求值；格式不符或除数为 0 返回 nil。
+    /// 按整数计算（除法向零截断），超出 Int64 后改用浮点。
+    private static func evaluate(_ text: String) -> Double? {
+        var sum = Operand.integer(0)
+        var term: Operand?
+        var isSubtracting = false
+        var pending = UInt8(ascii: "+")
+        var literal: [UInt8] = []
+
+        // 末尾补一个 + 以结算最后一个数字
+        for byte in Array(text.utf8) + [UInt8(ascii: "+")] {
+            if (0x30...0x39).contains(byte) {
+                literal.append(byte)
+                continue
+            }
+            guard "+-*/".utf8.contains(byte), let value = Operand(digits: literal) else { return nil }
+            literal.removeAll(keepingCapacity: true)
+            switch pending {
+            case UInt8(ascii: "*"):
+                term = term?.multiplied(by: value)
+            case UInt8(ascii: "/"):
+                guard let quotient = term?.divided(by: value) else { return nil }
+                term = quotient
+            default:
+                if let term { sum = sum.adding(term, negated: isSubtracting) }
+                term = value
+                isSubtracting = pending == UInt8(ascii: "-")
+            }
+            pending = byte
+        }
+        if let term { sum = sum.adding(term, negated: isSubtracting) }
+        return sum.doubleValue
+    }
+
+    private enum Operand {
+        case integer(Int64)
+        case real(Double)
+
+        init?(digits: [UInt8]) {
+            let text = String(decoding: digits, as: UTF8.self)
+            if let value = Int64(text) {
+                self = .integer(value)
+            } else if let value = Double(text) {
+                self = .real(value)
+            } else {
+                return nil
             }
         }
-        return Double(text)
+
+        var doubleValue: Double {
+            switch self {
+            case .integer(let value): return Double(value)
+            case .real(let value): return value
+            }
+        }
+
+        func adding(_ other: Operand, negated: Bool) -> Operand {
+            if case .integer(let a) = self, case .integer(let b) = other {
+                let (value, overflow) = negated ? a.subtractingReportingOverflow(b) : a.addingReportingOverflow(b)
+                if !overflow { return .integer(value) }
+            }
+            return .real(negated ? doubleValue - other.doubleValue : doubleValue + other.doubleValue)
+        }
+
+        func multiplied(by other: Operand) -> Operand {
+            if case .integer(let a) = self, case .integer(let b) = other {
+                let (value, overflow) = a.multipliedReportingOverflow(by: b)
+                if !overflow { return .integer(value) }
+            }
+            return .real(doubleValue * other.doubleValue)
+        }
+
+        func divided(by other: Operand) -> Operand? {
+            guard other.doubleValue != 0 else { return nil }
+            if case .integer(let a) = self, case .integer(let b) = other { return .integer(a / b) }
+            return .real(doubleValue / other.doubleValue)
+        }
     }
 
     static func parseISO(_ text: String) -> Date? {
+        guard isExistingDay(text) else { return nil }
         if let date = isoWithFraction.date(from: text) { return date }
         return isoPlain.date(from: text)
+    }
+
+    /// ISO8601DateFormatter 会把 2 月 30 日顺延成 3 月 1 日，这里先排除不存在的日期。
+    private static func isExistingDay(_ text: String) -> Bool {
+        let parts = text.prefix { $0 != "T" }.split(separator: "-").map { Int($0) }
+        // 1582 年以前系统按儒略历解释，闰年规则不同
+        guard parts.count == 3, let year = parts[0], let month = parts[1], let day = parts[2],
+              year > 1582, (1...12).contains(month) else { return true }
+        let days = [31, isLeap(year) ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
+        return day <= days[month - 1]
+    }
+
+    private static func isLeap(_ year: Int) -> Bool {
+        (year % 4 == 0 && year % 100 != 0) || year % 400 == 0
     }
 
     static func parse(input: String, format: UnixInputFormat) -> Date? {
@@ -89,11 +173,10 @@ enum UnixTimeParser {
         guard !text.isEmpty else { return nil }
         switch format {
         case .seconds:
-            guard let value = numericValue(text), value.isFinite else { return nil }
+            guard let value = numericValue(text), supportedSeconds.contains(value) else { return nil }
             return Date(timeIntervalSince1970: value)
         case .milliseconds:
-            guard let value = numericValue(text), value.isFinite,
-                  value >= Double(Int64.min), value <= Double(Int64.max) else { return nil }
+            guard let value = numericValue(text), supportedSeconds.contains(value / 1000) else { return nil }
             // 毫秒先按整数除以 1000，丢掉小数部分
             return Date(timeIntervalSince1970: Double(Int64(value) / 1000))
         case .iso8601:
@@ -142,17 +225,18 @@ enum UnixTimeParser {
 
     // MARK: - 输出
 
-    static func makeResult(date: Date) -> UnixTimeResult {
+    static func makeResult(date: Date, calendar: Calendar = .current) -> UnixTimeResult {
         let utcFormatter = ISO8601DateFormatter()
         utcFormatter.timeZone = TimeZone(identifier: "UTC")
         let localFormatter = ISO8601DateFormatter()
         localFormatter.timeZone = .current
 
-        let calendar = Calendar.current
-        let dayOfYear = calendar.ordinality(of: .day, in: .year, for: date) ?? 0
+        // 系统可能使用佛历、和历等，年内日序与闰年按公历算
+        var gregorian = Calendar(identifier: .gregorian)
+        gregorian.timeZone = calendar.timeZone
+        let dayOfYear = gregorian.ordinality(of: .day, in: .year, for: date) ?? 0
         let weekOfYear = calendar.component(.weekOfYear, from: date)
-        let year = calendar.component(.year, from: date)
-        let isLeapYear = (year % 4 == 0 && year % 100 != 0) || year % 400 == 0
+        let isLeapYear = isLeap(gregorian.component(.year, from: date))
 
         let others: [String] = otherFormatStrings.map { formatString in
             let formatter = DateFormatter()
@@ -166,7 +250,7 @@ enum UnixTimeParser {
             date: date,
             utc: utcFormatter.string(from: date),
             local: localFormatter.string(from: date),
-            unixSeconds: Int64(date.timeIntervalSince1970),
+            unixSeconds: Int64(date.timeIntervalSince1970.rounded(.down)),
             dayOfYear: dayOfYear,
             weekOfYear: weekOfYear,
             isLeapYear: isLeapYear,
