@@ -205,17 +205,22 @@ enum ColorToolsLogic {
         return value
     }
 
+    /// CSS `<angle>` 单位及一单位对应的度数；`grad` 须排在 `rad` 之前，否则会被后者的后缀误匹配。
+    private static let angleUnits: [(suffix: String, degrees: Double)] = [
+        ("deg", 1), ("°", 1), ("grad", 0.9), ("rad", 180 / .pi), ("turn", 360),
+    ]
+
     private static func parseAngle(_ token: String) throws -> Double {
         var text = token.trimmingCharacters(in: .whitespaces).lowercased()
-        if text.hasSuffix("deg") {
-            text.removeLast(3)
-        } else if text.hasSuffix("°") {
-            text.removeLast()
+        var degreesPerUnit = 1.0
+        if let unit = angleUnits.first(where: { text.hasSuffix($0.suffix) }) {
+            text.removeLast(unit.suffix.count)
+            degreesPerUnit = unit.degrees
         }
-        guard let value = Double(text), value.isFinite else {
+        guard let value = Double(text), value.isFinite, (value * degreesPerUnit).isFinite else {
             throw ColorToolsError.invalidValue("hue 不是有效的角度：\(token)")
         }
-        var wrapped = value.truncatingRemainder(dividingBy: 360)
+        var wrapped = (value * degreesPerUnit).truncatingRemainder(dividingBy: 360)
         if wrapped < 0 { wrapped += 360 }
         return wrapped
     }
