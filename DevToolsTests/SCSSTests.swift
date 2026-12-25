@@ -79,4 +79,10 @@ final class SCSSTests: XCTestCase {
             XCTAssertEqual(error as? FormatterError, .malformed("多余的 }"))
         }
     }
+
+    /// 括号里逗号后的 `//` 是注释，压缩后不能把后面的内容吞掉。
+    func testLineCommentInsideParentheses() throws {
+        XCTAssertEqual(try SCSSLogic.beautify("$m:(a:1,//c\n b:2);"), "$m: (a: 1, /* c */ b: 2);")
+        XCTAssertEqual(try SCSSLogic.minify("$m:(a:1,//c\n b:2);"), "$m:(a:1,b:2);")
+    }
 }

@@ -37,20 +37,17 @@ final class HTMLTests: XCTestCase {
     func testBeautifyPreservesRawElementContents() throws {
         let input = "<div><pre>  a\n    b\n</pre><script>if (a < b) {\n  x();\n}</script><style>.a{color:red}</style><textarea>  hi\n  there</textarea></div>"
         let expected = "<div>\n" +
-            "  <pre>\n" +
-            "  a\n" +
+            "  <pre>  a\n" +
             "    b\n" +
-            "  </pre>\n" +
+            "</pre>\n" +
             "  <script>\n" +
             "if (a < b) {\n" +
             "  x();\n" +
             "}\n" +
             "  </script>\n" +
             "  <style>.a{color:red}</style>\n" +
-            "  <textarea>\n" +
-            "  hi\n" +
-            "  there\n" +
-            "  </textarea>\n" +
+            "  <textarea>  hi\n" +
+            "  there</textarea>\n" +
             "</div>"
         XCTAssertEqual(try HTMLLogic.beautify(input), expected)
     }
@@ -105,5 +102,34 @@ final class HTMLTests: XCTestCase {
         XCTAssertThrowsError(try HTMLLogic.beautify("<!-- open")) { error in
             XCTAssertEqual(error as? FormatterError, .malformed("HTML/XML 注释未闭合（缺少 -->）"))
         }
+    }
+
+    /// 空元素没有闭标签，`</br>` 不对应任何一级缩进。
+    func testClosingTagOfVoidElementDoesNotChangeIndent() throws {
+        XCTAssertEqual(
+            try HTMLLogic.beautify("<div><br></br><p>x</p></div><p>y</p>"),
+            "<div>\n  <br>\n  </br>\n  <p>x</p>\n</div>\n<p>y</p>"
+        )
+    }
+
+    /// 行内元素与文字之间有没有空白会影响显示。
+    func testInlineTextIsNotSplitOrJoined() throws {
+        XCTAssertEqual(try HTMLLogic.beautify("<p>a<b>b</b>c</p>"), "<p>\n  a<b>b</b>c\n</p>")
+        XCTAssertEqual(try HTMLLogic.minify("<p><b>a</b> <i>b</i></p>"), "<p><b>a</b> <i>b</i></p>")
+    }
+
+    /// 不换行空格与全角空格不是 HTML 空白，不能折叠。
+    func testNonBreakingSpacesAreContent() throws {
+        XCTAssertEqual(
+            try HTMLLogic.minify("<p>a\u{00A0}\u{00A0}b\u{3000}\u{3000}c</p>"),
+            "<p>a\u{00A0}\u{00A0}b\u{3000}\u{3000}c</p>"
+        )
+    }
+
+    /// `title` 的内容是纯文字；`<!-->` 是完整的空注释；撇号可以出现在无引号的值里。
+    func testTitleAndEmptyCommentParsing() throws {
+        XCTAssertEqual(try HTMLLogic.beautify("<title>List<String></title><p>a</p>"), "<title>List<String></title>\n<p>a</p>")
+        XCTAssertEqual(try HTMLLogic.minify("<!--><p>a</p>"), "<p>a</p>")
+        XCTAssertEqual(try HTMLLogic.minify("<a title=it's>x</a><p>it's</p>"), "<a title=it's>x</a><p>it's</p>")
     }
 }

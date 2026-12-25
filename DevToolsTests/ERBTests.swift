@@ -77,7 +77,6 @@ final class ERBTests: XCTestCase {
         let input = "<div><script>\nvar a = <%= a %>;\n</script><p>x</p></div>"
         let expected = "<div>\n" +
             "  <script>\n" +
-            "\n" +
             "var a = <%= a %>;\n" +
             "  </script>\n" +
             "  <p>x</p>\n" +
@@ -120,5 +119,38 @@ final class ERBTests: XCTestCase {
         XCTAssertThrowsError(try ERBLogic.minify("<div><% end </div>")) { error in
             XCTAssertEqual(error as? FormatterError, .malformed("ERB 标签未闭合（缺少 %>）"))
         }
+    }
+
+    /// 空元素没有闭标签，`</br>` 不对应任何一级缩进。
+    func testClosingTagOfVoidElementDoesNotChangeIndent() throws {
+        XCTAssertEqual(
+            try ERBLogic.beautify("<div><% if a %><br></br><p>x</p><% end %></div>"),
+            "<div>\n  <% if a %>\n    <br>\n    </br>\n    <p>x</p>\n  <% end %>\n</div>"
+        )
+    }
+
+    func testSpaceBetweenOutputTagsIsKept() throws {
+        XCTAssertEqual(try ERBLogic.minify("<%= first %> <%= last %>"), "<%= first %> <%= last %>")
+    }
+
+    /// 只有 `<%#` 是 ERB 注释；`<%` 换行后的 `#` 只注释一行，后面还有代码。
+    func testRubyCommentInsideTagKeepsCode() throws {
+        XCTAssertEqual(
+            try ERBLogic.minify("<ul>\n<%\n  # 说明\n  if a %><li>x</li><% end %></ul>"),
+            "<ul><%\n  # 说明\n  if a %><li>x</li><% end %></ul>"
+        )
+        XCTAssertEqual(
+            try ERBLogic.beautify("<ul><%\n # 说明\n if a %><li>x</li><% end %></ul>"),
+            "<ul>\n  <%\n # 说明\n if a %>\n    <li>x</li>\n  <% end %>\n</ul>"
+        )
+    }
+
+    func testTagNameContainingTemplate() throws {
+        XCTAssertEqual(try ERBLogic.beautify("<h<%= n %>>a</h<%= n %>>"), "<h<%= n %>>a</h<%= n %>>")
+    }
+
+    /// `<%-` 会吃掉前一个标签与它之间的空格，但不会吃掉换行。
+    func testLineBreakBeforeTrimmingTagIsKept() throws {
+        XCTAssertEqual(try ERBLogic.minify("<p><%= a %>\n  <%- b -%><%= c %></p>"), "<p><%= a %>\n<%- b -%><%= c %></p>")
     }
 }

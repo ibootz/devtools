@@ -23,7 +23,7 @@ final class XMLTests: XCTestCase {
         )
         XCTAssertEqual(
             try XMLLogic.beautify("<root><![CDATA[<a>&b]]></root>"),
-            "<root>\n  <![CDATA[<a>&b]]>\n</root>"
+            "<root><![CDATA[<a>&b]]></root>"
         )
         XCTAssertEqual(
             try XMLLogic.beautify("<!-- c --><root><a/></root>"),
@@ -101,5 +101,29 @@ final class XMLTests: XCTestCase {
         XCTAssertThrowsError(try XMLLogic.beautify("</a>")) { error in
             XCTAssertEqual(error as? FormatterError, .malformed("多余的结束标签 </a>"))
         }
+    }
+
+    /// 文字与子元素混排时，空白是内容（XML 1.0 2.10）。
+    func testMixedContentKeepsWhitespace() throws {
+        XCTAssertEqual(try XMLLogic.beautify("<p>a<b>b</b>c</p>"), "<p>a<b>b</b>c</p>")
+        XCTAssertEqual(try XMLLogic.beautify("<p>a <b>b</b> c</p>"), "<p>a <b>b</b> c</p>")
+        XCTAssertEqual(try XMLLogic.minify("<p><b>a</b> and <i>b</i></p>"), "<p><b>a</b> and <i>b</i></p>")
+    }
+
+    /// `xml:space="preserve"` 要求空白原样保留（XML 1.0 2.10）。
+    func testPreserveSpaceAttribute() throws {
+        XCTAssertEqual(try XMLLogic.minify("<a xml:space=\"preserve\">  x\n  y </a>"), "<a xml:space=\"preserve\">  x\n  y </a>")
+        XCTAssertEqual(
+            try XMLLogic.beautify("<a xml:space=\"preserve\">  x\n  y </a>"),
+            "<a xml:space=\"preserve\">  x\n  y </a>"
+        )
+    }
+
+    /// 内部子集注释里的撇号与 `>` 不影响声明的结束位置。
+    func testDoctypeSubsetWithCommentAndQuotes() throws {
+        XCTAssertEqual(
+            try XMLLogic.minify("<!DOCTYPE a [<!-- it's > ] --><!ELEMENT a ANY>]><a/>"),
+            "<!DOCTYPE a [<!-- it's > ] --><!ELEMENT a ANY>]><a/>"
+        )
     }
 }

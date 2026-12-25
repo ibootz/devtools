@@ -16,6 +16,9 @@ enum MarkupTagKind {
 
 /// HTML 与 ERB 共用的美化 / 压缩打印。
 /// XML 的配对校验与文本规则不同，不走这里（见 `XMLLogic`）。
+///
+/// 行内元素、文字之间有没有空白会影响显示，只有挨着块级边界的空白才能随意增删；
+/// 其余位置源码有空白就保留（换行或空格），没有就紧挨着输出。
 enum MarkupPrinter {
 
     /// - Parameter tagKind: 模板标签分类；没有模板标签的语言用默认值即可。
@@ -26,73 +29,82 @@ enum MarkupPrinter {
         tagKind: (String) -> MarkupTagKind = { _ in .neutral }
     ) throws -> String {
         try FormatterText.requireNonEmpty(input)
-        let tokens = try MarkupTokenizer.tokenize(input, mode: mode)
-        let unit = options.indent.unit
-
-        var lines: [String] = []
+        let flow = MarkupFlow(bytes: FormatterText.bytes(input), mode: mode)
+        let bytes = flow.bytes
+        let pieces = try flow.pieces(tagKind: tagKind)
+        var out = FormatterOutput(unit: options.indent.unit, capacity: bytes.count * 3 / 2)
         var depth = 0
         var i = 0
 
-        func indentString(_ level: Int) -> String {
-            String(repeating: unit, count: max(0, level))
+        /// 在第 `index` 段之前换行；不允许换行的位置则紧挨着输出。
+        func startPiece(_ index: Int, level: Int) {
+            let piece = pieces[index]
+            if piece.needsSameSpace, piece.newlineIsTrimmed, piece.hasNewlineBefore, !piece.isSafeBefore {
+                out.write(MarkupFlow.untrimmedNewline)
+                return
+            }
+            if piece.isSafeBefore || piece.hasSpaceBefore {
+                if !piece.isSafeBefore, piece.newlineIsTrimmed && level <= 0 || piece.needsSameSpace && !piece.hasNewlineBefore {
+                    out.ensureSpace()
+                    return
+                }
+                out.newline()
+                out.indent = level
+            }
         }
 
-        while i < tokens.count {
-            switch tokens[i] {
-            case .doctype(let raw), .comment(let raw), .cdata(let raw), .processingInstruction(let raw):
-                lines.append(indentString(depth) + raw)
-
-            case .openTag(let name, let raw, let selfClosing):
-                if selfClosing {
-                    lines.append(indentString(depth) + raw)
-                } else if let inline = inlineContent(tokens, openIndex: i, name: name, tagKind: tagKind) {
-                    lines.append(indentString(depth) + raw + inline.content + inline.closeRaw)
-                    i = inline.nextIndex
-                    continue
+        while i < pieces.count {
+            let piece = pieces[i]
+            switch piece.token.kind {
+            case .openTag:
+                startPiece(i, level: depth)
+                out.write(bytes[piece.token.range])
+                if let close = flow.inlineClose(of: i, in: pieces) {
+                    for j in (i + 1)...close {
+                        if pieces[j].hasSpaceBefore, !pieces[j].isSafeBefore { out.ensureSpace() }
+                        flow.writeInline(pieces[j], to: &out)
+                    }
+                    i = close
                 } else {
-                    lines.append(indentString(depth) + raw)
                     depth += 1
                 }
 
-            case .closeTag(_, let raw):
-                depth = max(0, depth - 1)
-                lines.append(indentString(depth) + raw)
+            case .closeTag:
+                // 空元素没有结束标签，`</br>` 不对应任何一级缩进
+                if !MarkupTokenizer.voidElements.contains(piece.token.name) { depth = max(0, depth - 1) }
+                startPiece(i, level: depth)
+                out.write(bytes[piece.token.range])
 
-            case .rawElement(_, let openRaw, let content, let closeRaw):
-                if content.contains("\n") {
-                    // 闭标签另起一行，内容末尾自带的一个换行要去掉，否则多出空行
-                    let body = content.hasSuffix("\n") ? String(content.dropLast()) : content
-                    lines.append(indentString(depth) + openRaw)
-                    lines.append(body)
-                    lines.append(indentString(depth) + closeRaw)
-                } else {
-                    lines.append(indentString(depth) + openRaw + content + closeRaw)
-                }
+            case .rawElement:
+                startPiece(i, level: depth)
+                writeRawElement(piece.token, bytes, level: depth, to: &out)
 
-            case .text(let raw):
-                let collapsed = FormatterText.collapseAndTrim(raw)
-                if !collapsed.isEmpty {
-                    lines.append(indentString(depth) + collapsed)
-                }
-
-            case .erbTag(let raw):
-                switch tagKind(raw) {
+            case .template:
+                switch piece.templateKind {
                 case .opener:
-                    lines.append(indentString(depth) + raw)
+                    startPiece(i, level: depth)
                     depth += 1
                 case .closer:
                     depth = max(0, depth - 1)
-                    lines.append(indentString(depth) + raw)
+                    startPiece(i, level: depth)
                 case .branch:
-                    lines.append(indentString(depth - 1) + raw)
+                    startPiece(i, level: depth - 1)
                 case .comment, .neutral:
-                    lines.append(indentString(depth) + raw)
+                    startPiece(i, level: depth)
                 }
+                out.write(bytes[piece.token.range])
+
+            case .text:
+                startPiece(i, level: depth)
+                flow.writeInline(piece, to: &out)
+
+            case .selfClosingTag, .comment, .cdata, .declaration, .processingInstruction:
+                startPiece(i, level: depth)
+                out.write(bytes[piece.token.range])
             }
             i += 1
         }
-
-        return lines.joined(separator: "\n")
+        return out.finish()
     }
 
     /// - Parameter tagKind: 模板标签分类；没有模板标签的语言用默认值即可。
@@ -102,60 +114,251 @@ enum MarkupPrinter {
         tagKind: (String) -> MarkupTagKind = { _ in .neutral }
     ) throws -> String {
         try FormatterText.requireNonEmpty(input)
-        let tokens = try MarkupTokenizer.tokenize(input, mode: mode)
-
-        var result = ""
-        for token in tokens {
-            switch token {
-            case .doctype(let raw), .cdata(let raw), .processingInstruction(let raw):
-                result += raw
-            case .comment:
+        let flow = MarkupFlow(bytes: FormatterText.bytes(input), mode: mode)
+        var out = FormatterOutput(unit: "", capacity: flow.bytes.count)
+        var pendingSpace = false
+        var pendingNewline = false
+        var isAfterTrim = false
+        for piece in try flow.pieces(tagKind: tagKind) {
+            pendingSpace = pendingSpace || (piece.hasSpaceBefore && !(piece.isSafeBefore && piece.followsMarkup))
+            pendingNewline = pendingNewline || piece.hasNewlineBefore
+            if piece.token.kind == .comment || piece.templateKind == .comment {
+                pendingNewline = pendingNewline || pendingSpace || piece.token.kind == .comment
                 continue
-            case .openTag(_, let raw, _), .closeTag(_, let raw):
-                result += raw
-            case .rawElement(_, let openRaw, let content, let closeRaw):
-                result += openRaw + content + closeRaw
-            case .erbTag(let raw):
-                if tagKind(raw) == .comment { continue }
-                result += raw
-            case .text(let raw):
-                let collapsed = FormatterText.collapseWhitespaceRuns(raw)
-                if collapsed.trimmingCharacters(in: .whitespaces).isEmpty { continue }
-                result += collapsed
             }
+            if pendingSpace {
+                if !piece.needsSameSpace || !pendingNewline {
+                    out.ensureSpace()
+                } else if isAfterTrim {
+                    out.write(MarkupFlow.untrimmedNewline)
+                } else {
+                    out.newline()
+                }
+            }
+            pendingSpace = false
+            pendingNewline = false
+            isAfterTrim = piece.token.kind == .template && flow.bytes[piece.token.range].suffix(3).first == UInt8(ascii: "-")
+            flow.writeInline(piece, to: &out)
         }
-        return result
+        return out.finish()
     }
 
-    // MARK: - 单行内联判断
+    /// `script`、`style` 首尾的空白没有含义，多行时标签各占一行；`title` 是普通文字；其余元素逐字保留。
+    private static func writeRawElement(_ token: MarkupToken, _ bytes: [UInt8], level: Int, to out: inout FormatterOutput) {
+        let open = bytes[token.range.lowerBound..<token.content.lowerBound]
+        let close = bytes[token.content.upperBound..<token.range.upperBound]
+        var content = bytes[token.content]
+        switch token.name {
+        case "title":
+            out.write(open)
+            out.writeCollapsed(FormatterText.trimmed(content))
+            out.write(close)
+        case "script", "style":
+            guard content.contains(0x0A) else { fallthrough }
+            out.write(open)
+            if content.first(where: { $0 != 0x20 && $0 != 0x09 && $0 != 0x0D }) != 0x0A {
+                out.newline()
+                out.indent = 0
+            }
+            while let last = content.last, last == 0x20 || last == 0x09 { content.removeLast() }
+            out.write(content)
+            out.newline()
+            out.indent = level
+            out.write(close)
+        default:
+            out.write(bytes[token.range])
+        }
+    }
+}
 
-    /// 若 `openIndex` 处的开标签直到同名闭标签之间只有文本和不影响缩进的模板标签，返回内联所需信息。
-    private static func inlineContent(
-        _ tokens: [MarkupToken],
-        openIndex: Int,
-        name: String,
-        tagKind: (String) -> MarkupTagKind
-    ) -> (content: String, closeRaw: String, nextIndex: Int)? {
-        var j = openIndex + 1
-        var inner = ""
-        while j < tokens.count {
-            switch tokens[j] {
-            case .text(let raw):
-                inner += FormatterText.collapseWhitespaceRuns(raw)
-                j += 1
-            case .erbTag(let raw):
-                let kind = tagKind(raw)
-                guard kind == .neutral || kind == .comment else { return nil }
-                inner += raw
-                j += 1
-            case .closeTag(let closeName, let raw):
-                guard closeName == name else { return nil }
-                let trimmed = inner.trimmingCharacters(in: .whitespaces)
-                return (trimmed, raw, j + 1)
+/// 把 token 序列整理成可直接打印的片段，并算出相邻片段之间的空白是否影响显示。
+private struct MarkupFlow {
+
+    struct Piece {
+        let token: MarkupToken
+        let templateKind: MarkupTagKind
+        /// 与前一段之间原有空白。
+        let hasSpaceBefore: Bool
+        /// 与前一段之间原有换行。
+        let hasNewlineBefore: Bool
+        /// 与前一段之间的空白可以随意增删。
+        var isSafeBefore = false
+        /// 前后两段都不是文字。
+        var followsMarkup = false
+        /// 前一段是 `-%>`，紧跟其后的换行不会输出。
+        let newlineIsTrimmed: Bool
+        /// `<%-` 会吃掉行首缩进，部分 ERB 实现还会吃掉它与前一个标签之间的空格，因此空格与换行不能互换。
+        let needsSameSpace: Bool
+    }
+
+    let bytes: [UInt8]
+    let mode: MarkupMode
+
+    /// 标准库 ERB 只吃掉紧跟在 `-%>` 后的换行，隔着空格的会输出。
+    static let untrimmedNewline = Array(" \n".utf8)[...]
+
+    // MARK: - 空白的作用
+
+    /// 本身占据行内位置的空元素；其余空元素不显示，或是块级。
+    private static let replacedElements: Set<String> = ["embed", "iframe", "img", "input", "textarea", "wbr"]
+
+    fileprivate enum Edge {
+        /// 边界外侧的空白不显示。
+        case boundary
+        /// 边界外侧的空白会显示。
+        case content
+        /// 不影响判断，继续看再外侧的内容。
+        case transparent
+    }
+
+    /// `leading` 为 true 时看这一段的左侧，否则看右侧。
+    private func edge(of piece: Piece, leading: Bool) -> Edge {
+        let name = piece.token.name
+        switch piece.token.kind {
+        case .declaration:
+            return .boundary
+        case .comment, .processingInstruction:
+            return .transparent
+        case .text, .cdata:
+            return .content
+        case .template:
+            switch piece.templateKind {
+            case .comment: return .transparent
+            case .opener: return leading ? .content : innerEdge(ofBlock: piece.token)
+            case .closer, .branch, .neutral: return .content
+            }
+        case .openTag, .closeTag, .selfClosingTag, .rawElement:
+            if MarkupTokenizer.blockElements.contains(name) { return .boundary }
+            if MarkupFlow.replacedElements.contains(name) { return .content }
+            if MarkupTokenizer.inlineBlockElements.contains(name) {
+                if piece.token.kind == .selfClosingTag { return .content }
+                return leading == (piece.token.kind == .openTag) ? .content : .boundary
+            }
+            // 自定义组件写成自闭合时，不知道会显示什么
+            if piece.token.kind == .selfClosingTag, !MarkupTokenizer.voidElements.contains(name) { return .content }
+            return .transparent
+        }
+    }
+
+    /// 块开始标签的内侧。内容最多输出一次的块不影响判断；循环体首尾相接，开头的空白会出现在两次循环之间。
+    private func innerEdge(ofBlock token: MarkupToken) -> Edge {
+        let code = ERBLogic.strippedCode(String(decoding: bytes[token.range], as: UTF8.self))
+        switch ERBLogic.leadingIdentifier(code) {
+        case "if", "unless", "begin": return .transparent
+        // `case` 与第一个 `when` 之间的空白不会输出
+        case "case": return .boundary
+        default: return .content
+        }
+    }
+
+    // MARK: - 切分
+
+    func pieces(tagKind: (String) -> MarkupTagKind) throws -> [Piece] {
+        var pieces: [Piece] = []
+        var hasSpace = false
+        var hasNewline = false
+        var newlineIsTrimmed = false
+        var hasUntrimmedNewline = false
+
+        func append(_ token: MarkupToken, kind: MarkupTagKind = .neutral) {
+            let needsSameSpace = token.kind == .template && bytes[token.range].starts(with: "<%-".utf8)
+            if needsSameSpace, hasUntrimmedNewline {
+                hasSpace = true
+                hasNewline = true
+            }
+            pieces.append(Piece(
+                token: token, templateKind: kind, hasSpaceBefore: hasSpace, hasNewlineBefore: hasNewline,
+                newlineIsTrimmed: newlineIsTrimmed,
+                needsSameSpace: needsSameSpace))
+            hasUntrimmedNewline = false
+            hasSpace = false
+            hasNewline = false
+            newlineIsTrimmed = false
+        }
+
+        for token in try MarkupTokenizer.tokenize(bytes, mode: mode) {
+            switch token.kind {
+            case .text:
+                var range = token.range
+                if newlineIsTrimmed {
+                    let rest = afterTrimmedNewline(range)
+                    hasUntrimmedNewline = rest != range && (bytes[range.lowerBound] == 0x20 || bytes[range.lowerBound] == 0x09)
+                    range = rest
+                }
+                let content = FormatterText.trimmed(bytes[range])
+                hasSpace = content.startIndex > range.lowerBound || (content.isEmpty && !range.isEmpty)
+                hasNewline = bytes[range.lowerBound..<(content.isEmpty ? range.upperBound : content.startIndex)].contains(0x0A)
+                guard !content.isEmpty else { continue }
+                hasUntrimmedNewline = false
+                append(MarkupToken(kind: .text, range: content.startIndex..<content.endIndex))
+                hasSpace = content.endIndex < range.upperBound
+                hasNewline = bytes[content.endIndex..<range.upperBound].contains(0x0A)
+            case .template:
+                append(token, kind: tagKind(String(decoding: bytes[token.range], as: UTF8.self)))
+                newlineIsTrimmed = bytes[token.range].suffix(3).first == UInt8(ascii: "-")
+            default:
+                append(token)
+            }
+        }
+
+        var isSafe = true
+        for index in pieces.indices {
+            pieces[index].isSafeBefore = isSafe
+            pieces[index].followsMarkup = index == 0
+                || (pieces[index].token.kind != .text && pieces[index - 1].token.kind != .text)
+            isSafe = edge(of: pieces[index], leading: false).resolved(outer: isSafe)
+        }
+        isSafe = true
+        for index in pieces.indices.reversed() {
+            isSafe = edge(of: pieces[index], leading: true).resolved(outer: isSafe)
+            pieces[index].isSafeBefore = pieces[index].isSafeBefore || isSafe
+        }
+        return pieces
+    }
+
+    /// 跳过会被 `-%>` 吃掉的行尾换行。
+    private func afterTrimmedNewline(_ range: Range<Int>) -> Range<Int> {
+        var i = range.lowerBound
+        while i < range.upperBound, bytes[i] == 0x20 || bytes[i] == 0x09 || bytes[i] == 0x0D { i += 1 }
+        return i < range.upperBound && bytes[i] == 0x0A ? (i + 1)..<range.upperBound : range
+    }
+
+    // MARK: - 单行内联
+
+    /// 若第 `open` 段的开标签直到同名闭标签之间只有文字和不影响缩进的模板标签，返回闭标签的下标。
+    func inlineClose(of open: Int, in pieces: [Piece]) -> Int? {
+        var i = open + 1
+        while i < pieces.count {
+            switch pieces[i].token.kind {
+            case .text:
+                break
+            case .template where pieces[i].templateKind == .neutral || pieces[i].templateKind == .comment:
+                if pieces[i].needsSameSpace, pieces[i].hasNewlineBefore { return nil }
+            case .closeTag:
+                return pieces[i].token.name == pieces[open].token.name ? i : nil
             default:
                 return nil
             }
+            i += 1
         }
         return nil
+    }
+
+    func writeInline(_ piece: Piece, to out: inout FormatterOutput) {
+        if piece.token.kind == .text {
+            out.writeCollapsed(bytes[piece.token.range])
+        } else {
+            out.write(bytes[piece.token.range])
+        }
+    }
+}
+
+private extension MarkupFlow.Edge {
+    func resolved(outer: Bool) -> Bool {
+        switch self {
+        case .boundary: return true
+        case .content: return false
+        case .transparent: return outer
+        }
     }
 }

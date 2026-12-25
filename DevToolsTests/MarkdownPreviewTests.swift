@@ -147,4 +147,61 @@ final class MarkdownPreviewTests: XCTestCase {
         let custom = MarkdownPreviewLogic.toHTMLDocument("", title: "自定义 <标题>")
         XCTAssertTrue(custom.contains("<title>自定义 &lt;标题&gt;</title>"))
     }
+
+    /// 点击后能在预览页执行脚本的地址不输出，文字保留。
+    func testScriptURLsAreNotLinked() {
+        XCTAssertEqual(MarkdownPreviewLogic.toHTML("[a](javascript:alert(1))"), "<p><a>a</a></p>")
+        XCTAssertEqual(MarkdownPreviewLogic.toHTML("[a](JAVA&#10;SCRIPT:x)"), "<p><a>a</a></p>")
+        XCTAssertEqual(MarkdownPreviewLogic.toHTML("[a](data:text/html,x)"), "<p><a>a</a></p>")
+        XCTAssertEqual(MarkdownPreviewLogic.toHTML("![a](javascript:x)"), "<p><img src=\"\" alt=\"a\"></p>")
+        XCTAssertEqual(MarkdownPreviewLogic.toHTML("<javascript:x>"), "<p><a>javascript:x</a></p>")
+    }
+
+    /// 列表项的首行也可以是标题、代码块、引用（CommonMark 5.2）。
+    func testBlocksInsideListItems() {
+        XCTAssertEqual(MarkdownPreviewLogic.toHTML("- # a"), "<ul><li><h1>a</h1></li></ul>")
+        XCTAssertEqual(
+            MarkdownPreviewLogic.toHTML("- ```\n  x\n\n  y\n  ```"),
+            "<ul><li><pre><code>x\n\ny</code></pre></li></ul>"
+        )
+        XCTAssertEqual(MarkdownPreviewLogic.toHTML("- > a"), "<ul><li><blockquote><p>a</p></blockquote></li></ul>")
+        XCTAssertEqual(MarkdownPreviewLogic.toHTML("1. - a"), "<ol><li><ul><li>a</li></ul></li></ol>")
+    }
+
+    /// 列表项之间有空行时每段带 `<p>`（CommonMark 5.3）。
+    func testLooseAndTightLists() {
+        XCTAssertEqual(MarkdownPreviewLogic.toHTML("- a\n\n- b"), "<ul><li><p>a</p></li><li><p>b</p></li></ul>")
+        XCTAssertEqual(MarkdownPreviewLogic.toHTML("- a\n\n  b"), "<ul><li><p>a</p>\n<p>b</p></li></ul>")
+        XCTAssertEqual(MarkdownPreviewLogic.toHTML("- a\n  b"), "<ul><li>a\nb</li></ul>")
+    }
+
+    /// 段落的后续行可以省略 `>`（CommonMark 5.1）。
+    func testLazyContinuation() {
+        XCTAssertEqual(MarkdownPreviewLogic.toHTML("> a\nb"), "<blockquote><p>a\nb</p></blockquote>")
+    }
+
+    func testSetextHeadingsAndIndentedCode() {
+        XCTAssertEqual(MarkdownPreviewLogic.toHTML("a\n==="), "<h1>a</h1>")
+        XCTAssertEqual(MarkdownPreviewLogic.toHTML("a\n---"), "<h2>a</h2>")
+        XCTAssertEqual(MarkdownPreviewLogic.toHTML("    a <b>\n\n    c"), "<pre><code>a &lt;b&gt;\n\nc</code></pre>")
+    }
+
+    func testReferenceLinks() {
+        XCTAssertEqual(
+            MarkdownPreviewLogic.toHTML("[a][B] [b]\n\n[b]: /u \"t\""),
+            "<p><a href=\"/u\" title=\"t\">a</a> <a href=\"/u\" title=\"t\">b</a></p>"
+        )
+        XCTAssertEqual(MarkdownPreviewLogic.toHTML("[a]: /u\n---"), "<hr>")
+    }
+
+    func testHardLineBreaks() {
+        XCTAssertEqual(MarkdownPreviewLogic.toHTML("a  \nb"), "<p>a<br>\nb</p>")
+        XCTAssertEqual(MarkdownPreviewLogic.toHTML("a\\\nb"), "<p>a<br>\nb</p>")
+    }
+
+    /// 实体不二次转义；地址里的反斜杠转义要还原。
+    func testEntitiesAndEscapesInLinks() {
+        XCTAssertEqual(MarkdownPreviewLogic.toHTML("&copy; &amp; &x"), "<p>&copy; &amp; &amp;x</p>")
+        XCTAssertEqual(MarkdownPreviewLogic.toHTML("[a](b\\)c)"), "<p><a href=\"b)c\">a</a></p>")
+    }
 }

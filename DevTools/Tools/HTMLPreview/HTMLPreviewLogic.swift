@@ -17,38 +17,38 @@ enum HTMLPreviewLogic {
 
     /// 整理 HTML 源码：
     /// - 空白输入返回占位文档；
-    /// - 已是完整文档（以 `<!DOCTYPE` 开头或包含 `<html`）时原样返回，缺少 `charset` 声明则补上 `<meta charset="utf-8">`；
+    /// - 已是完整文档（以 `<!DOCTYPE` 开头或含有 `<html>` 标签）时原样返回，缺少 `charset` 声明则补上 `<meta charset="utf-8">`；
     /// - HTML 片段包装成带 UTF-8 声明与 viewport 的完整文档。
     static func prepareHTML(_ source: String) -> String {
         let trimmed = source.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return placeholderDocument }
 
-        let lower = trimmed.lowercased()
-        let isFullDocument = lower.hasPrefix("<!doctype") || lower.contains("<html")
-        if isFullDocument {
-            if lower.contains("charset") {
-                return trimmed
+        let bytes = FormatterText.bytes(trimmed)
+        let doctypeEnd = MarkupTagScanner.doctypeEnd(bytes)
+        var htmlEnd: Int?
+        var headEnd: Int?
+        var scanner = MarkupTagScanner(bytes, isHTML: true)
+        while let tag = scanner.next() {
+            switch tag.name {
+            case "html": htmlEnd = htmlEnd ?? tag.range.upperBound
+            case "head": headEnd = headEnd ?? tag.range.upperBound
+            case "meta" where declaresCharset(tag) && (doctypeEnd != nil || htmlEnd != nil): return trimmed
+            default: break
             }
-            return injectingCharset(into: trimmed)
         }
-        return documentHeader + "\n<body>\n" + trimmed + "\n</body>\n</html>"
+        guard doctypeEnd != nil || htmlEnd != nil else {
+            return documentHeader + "\n<body>\n" + trimmed + "\n</body>\n</html>"
+        }
+        // 声明只能放在 DOCTYPE 之后，放在它前面浏览器会退回怪异模式。
+        let position = headEnd ?? htmlEnd ?? doctypeEnd ?? 0
+        return String(decoding: bytes[..<position], as: UTF8.self) + "\n<meta charset=\"utf-8\">\n"
+            + String(decoding: bytes[position...], as: UTF8.self)
     }
 
-    /// 在缺少 `charset` 声明的完整文档里补上 UTF-8 声明。
-    private static func injectingCharset(into document: String) -> String {
-        let meta = "<meta charset=\"utf-8\">"
-        if let headRange = document.range(
-            of: #"<head(\s[^>]*)?>"#,
-            options: [.regularExpression, .caseInsensitive]
-        ) {
-            return String(document[..<headRange.upperBound]) + "\n" + meta + "\n" + String(document[headRange.upperBound...])
-        }
-        if let htmlRange = document.range(
-            of: #"<html(\s[^>]*)?>"#,
-            options: [.regularExpression, .caseInsensitive]
-        ) {
-            return String(document[..<htmlRange.upperBound]) + "\n" + meta + "\n" + String(document[htmlRange.upperBound...])
-        }
-        return meta + "\n" + document
+    /// `<meta charset="…">` 或 `<meta http-equiv="Content-Type" content="…; charset=…">`。
+    private static func declaresCharset(_ tag: MarkupTagScanner.Tag) -> Bool {
+        if tag.attribute("charset") != nil { return true }
+        return tag.attribute("http-equiv")?.lowercased() == "content-type"
+            && tag.attribute("content")?.lowercased().contains("charset") == true
     }
 }
