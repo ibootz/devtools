@@ -118,8 +118,7 @@ enum TextDiffLogic {
 
     /// 生成行级 unified diff；两段文本的行完全一致时返回空字符串，输出以换行结尾。
     ///
-    /// 只有一侧末尾缺换行符时，这一差异也是改动，用标准标记 `\ No newline at end of file` 表示；
-    /// 两侧都缺、或另一侧为空文本时不输出该标记。
+    /// 末行缺换行符时输出标准标记 `\ No newline at end of file`，否则 `patch` / `git apply` 会拒绝补丁。
     static func unifiedDiff(
         old: String,
         new: String,
@@ -127,14 +126,8 @@ enum TextDiffLogic {
         newLabel: String = "Modified",
         context: Int = 3
     ) -> String {
-        func lacksNewline(_ text: String) -> Bool { !text.isEmpty && text.utf8.last != 0x0A }
-        let marksMissingNewline = !old.isEmpty && !new.isEmpty && lacksNewline(old) != lacksNewline(new)
-        func source(_ text: String) -> TextDiffSource {
-            TextDiffSource(lacksNewline(text) && !marksMissingNewline ? text + "\n" : text)
-        }
-
-        let oldSource = source(old)
-        let newSource = source(new)
+        let oldSource = TextDiffSource(old)
+        let newSource = TextDiffSource(new)
         guard oldSource.bytes != newSource.bytes else { return "" }
         let oldLines = oldSource.lineOffsets()
         let newLines = newSource.lineOffsets()

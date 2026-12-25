@@ -2,6 +2,7 @@ import XCTest
 @testable import DevTools
 
 final class TextDiffTests: XCTestCase {
+    private let marker = "\\ No newline at end of file\n"
 
     func testIdenticalTexts() {
         let result = TextDiffLogic.diff(old: "hello", new: "hello", granularity: .character)
@@ -29,7 +30,7 @@ final class TextDiffTests: XCTestCase {
         XCTAssertEqual(result.removedCount, 1)
         XCTAssertEqual(result.addedCount, 1)
         XCTAssertFalse(result.isIdentical)
-        XCTAssertEqual(result.unifiedDiff, "--- Original\n+++ Modified\n@@ -1,1 +1,1 @@\n-ab\n+ac\n")
+        XCTAssertEqual(result.unifiedDiff, "--- Original\n+++ Modified\n@@ -1,1 +1,1 @@\n-ab\n\(marker)+ac\n\(marker)")
     }
 
     func testWordDiff() {
@@ -69,7 +70,7 @@ final class TextDiffTests: XCTestCase {
         XCTAssertEqual(result.addedCount, 1)
         XCTAssertEqual(
             result.unifiedDiff,
-            "--- Original\n+++ Modified\n@@ -1,3 +1,3 @@\n a\n-b\n+x\n c\n"
+            "--- Original\n+++ Modified\n@@ -1,3 +1,3 @@\n a\n-b\n+x\n c\n\(marker)"
         )
     }
 
@@ -79,11 +80,11 @@ final class TextDiffTests: XCTestCase {
 
         let context1 = "--- Original\n+++ Modified\n"
             + "@@ -1,3 +1,3 @@\n 1\n-2\n+X\n 3\n"
-            + "@@ -8,3 +8,3 @@\n 8\n-9\n+Y\n 10\n"
+            + "@@ -8,3 +8,3 @@\n 8\n-9\n+Y\n 10\n\(marker)"
         XCTAssertEqual(TextDiffLogic.unifiedDiff(old: old, new: new, context: 1), context1)
 
         let context3 = "--- Original\n+++ Modified\n"
-            + "@@ -1,10 +1,10 @@\n 1\n-2\n+X\n 3\n 4\n 5\n 6\n 7\n 8\n-9\n+Y\n 10\n"
+            + "@@ -1,10 +1,10 @@\n 1\n-2\n+X\n 3\n 4\n 5\n 6\n 7\n 8\n-9\n+Y\n 10\n\(marker)"
         XCTAssertEqual(TextDiffLogic.unifiedDiff(old: old, new: new, context: 3), context3)
 
         XCTAssertEqual(TextDiffLogic.unifiedDiff(old: "same\nlines", new: "same\nlines"), "")
@@ -97,7 +98,7 @@ final class TextDiffTests: XCTestCase {
         XCTAssertFalse(insert.isIdentical)
         XCTAssertEqual(
             insert.unifiedDiff,
-            "--- Original\n+++ Modified\n@@ -0,0 +1,1 @@\n+abc\n"
+            "--- Original\n+++ Modified\n@@ -0,0 +1,1 @@\n+abc\n\(marker)"
         )
 
         let delete = TextDiffLogic.diff(old: "abc", new: "", granularity: .character)
@@ -106,14 +107,14 @@ final class TextDiffTests: XCTestCase {
         XCTAssertEqual(delete.removedCount, 3)
         XCTAssertEqual(
             delete.unifiedDiff,
-            "--- Original\n+++ Modified\n@@ -1,1 +0,0 @@\n-abc\n"
+            "--- Original\n+++ Modified\n@@ -1,1 +0,0 @@\n-abc\n\(marker)"
         )
     }
 
     func testCustomLabelsAndReconstructionConservation() {
         XCTAssertEqual(
             TextDiffLogic.unifiedDiff(old: "a", new: "b", oldLabel: "old.txt", newLabel: "new.txt"),
-            "--- old.txt\n+++ new.txt\n@@ -1,1 +1,1 @@\n-a\n+b\n"
+            "--- old.txt\n+++ new.txt\n@@ -1,1 +1,1 @@\n-a\n\(marker)+b\n\(marker)"
         )
 
         let pairs: [(String, String)] = [
@@ -202,7 +203,6 @@ final class TextDiffTests: XCTestCase {
     }
 
     func testMissingNewlineOnOneSideIsReported() {
-        let marker = "\\ No newline at end of file\n"
         XCTAssertEqual(
             TextDiffLogic.unifiedDiff(old: "a\nb", new: "a\nb\n"),
             "--- Original\n+++ Modified\n@@ -1,2 +1,2 @@\n a\n-b\n\(marker)+b\n"

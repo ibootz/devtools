@@ -72,12 +72,11 @@ final class ToolRegistry {
 
     /// 按名称、简介、关键词过滤；空查询返回全部
     func filteredTools(matching query: String) -> [Tool] {
-        let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard !q.isEmpty else { return tools }
+        let terms = query.lowercased().split(whereSeparator: \.isWhitespace)
+        guard !terms.isEmpty else { return tools }
         return tools.filter { tool in
-            tool.name.lowercased().contains(q)
-                || tool.subtitle.lowercased().contains(q)
-                || tool.keywords.contains { $0.lowercased().contains(q) }
+            let texts = ([tool.name, tool.subtitle] + tool.keywords).map { $0.lowercased() }
+            return terms.allSatisfy { term in texts.contains { $0.contains(term) } }
         }
     }
 

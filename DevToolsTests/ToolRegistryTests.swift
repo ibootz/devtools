@@ -27,6 +27,14 @@ final class ToolRegistryTests: XCTestCase {
         XCTAssertTrue(registry.groupedTools(matching: "没有这个工具").isEmpty)
     }
 
+    /// 空格隔开的多个词须全部命中，顺序不限，可分别命中名称与关键词。
+    func testMultipleTermsMustAllMatch() {
+        for query in ["yaml json", "json  yaml", "对比 diff"] {
+            XCTAssertFalse(registry.filteredTools(matching: query).isEmpty, query)
+        }
+        XCTAssertTrue(registry.filteredTools(matching: "yaml 二维码").isEmpty)
+    }
+
     /// 各分类数量取自 README「工具一览」。
     func testGroupingKeepsCategoryAndRegistrationOrder() {
         let groups = registry.groupedTools(matching: "")
