@@ -17,6 +17,7 @@ enum JSON2CSVError: LocalizedError, Equatable {
 /// JSON 数组转 CSV：
 /// - 表头取所有对象键的并集（按首次出现顺序），缺失的键输出空单元格；
 /// - 字段按 RFC 4180 转义（含分隔符、双引号、回车、换行时整体加双引号，内部双引号写成两个）；
+/// - 唯一的字段为空时写成 `""`，否则该行是空行，读取时会被跳过；
 /// - 嵌套的对象/数组以紧凑 JSON 文本写入单元格；
 /// - 支持单个对象（当作一行）、数组的数组（无表头逐行输出）。
 enum JSON2CSVLogic {
@@ -34,8 +35,9 @@ enum JSON2CSVLogic {
 
     static func convert(_ json: String, options: Options = Options()) throws -> String {
         let delimiter = try validatedDelimiter(options.delimiter)
-        let value = try JSONDocument.parse(json, duplicateKeys: .lastWins)
-        let table = try makeTable(from: value)
+        let table = try DeepStack.run {
+            try makeTable(from: try JSONDocument.parse(json, duplicateKeys: .lastWins))
+        }
         var lines: [String] = []
         if options.includeHeader, !table.headers.isEmpty {
             lines.append(encodeRow(table.headers, delimiter: delimiter))
@@ -64,11 +66,10 @@ enum JSON2CSVLogic {
             }
             if allObjects {
                 var headers: [String] = []
-                var seen: Set<String> = []
+                var seen: Set<ExactKey> = []
                 for item in items {
                     if case .object(let members) = item {
-                        for member in members where !seen.contains(member.key) {
-                            seen.insert(member.key)
+                        for member in members where seen.insert(ExactKey(member.key)).inserted {
                             headers.append(member.key)
                         }
                     }
@@ -96,11 +97,9 @@ enum JSON2CSVLogic {
     }
 
     static func validatedDelimiter(_ delimiter: String) throws -> Character {
-        let chars = Array(delimiter)
-        guard chars.count == 1, let character = chars.first else {
-            throw JSON2CSVError.invalidDelimiter(delimiter)
-        }
-        guard character != "\"", character != "\n", character != "\r" else {
+        // 限定为单个标量：CRLF 与带组合字符的字母也是单个 Character
+        guard delimiter.unicodeScalars.count == 1, let character = delimiter.first,
+              character != "\"", character != "\n", character != "\r" else {
             throw JSON2CSVError.invalidDelimiter(delimiter)
         }
         return character
@@ -118,28 +117,35 @@ enum JSON2CSVLogic {
     }
 
     static func encodeRow(_ fields: [String], delimiter: Character) -> String {
-        fields.map { escapeField($0, delimiter: delimiter) }.joined(separator: String(delimiter))
+        if fields == [""] { return "\"\"" }
+        return fields.map { escapeField($0, delimiter: delimiter) }.joined(separator: String(delimiter))
     }
 
     static func escapeField(_ field: String, delimiter: Character) -> String {
-        let needsQuoting = field.contains(delimiter)
-            || field.contains("\"")
-            || field.contains("\n")
-            || field.contains("\r")
-        guard needsQuoting else { return field }
-        return "\"" + field.replacingOccurrences(of: "\"", with: "\"\"") + "\""
+        // 按标量判断：CRLF 是单个 Character，引号与分隔符也会和其后的组合字符并成一个
+        let delimiterScalar = delimiter.unicodeScalars.first
+        guard field.unicodeScalars.contains(where: { scalar in
+            scalar == delimiterScalar || scalar == "\"" || scalar == "\n" || scalar == "\r"
+        }) else { return field }
+        var quoted = String.UnicodeScalarView("\"".unicodeScalars)
+        for scalar in field.unicodeScalars {
+            if scalar == "\"" { quoted.append(scalar) }
+            quoted.append(scalar)
+        }
+        quoted.append("\"")
+        return String(quoted)
     }
 
     private static func objectValues(_ value: JSONValue, headers: [String]) -> [String] {
         guard case .object(let members) = value else {
             return headers.map { _ in "" }
         }
-        var map: [String: JSONValue] = [:]
+        var map: [ExactKey: JSONValue] = [:]
         for member in members {
-            map[member.key] = member.value
+            map[ExactKey(member.key)] = member.value
         }
         return headers.map { key in
-            guard let cell = map[key] else { return "" }
+            guard let cell = map[ExactKey(key)] else { return "" }
             return cellString(cell)
         }
     }

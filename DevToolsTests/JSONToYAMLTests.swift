@@ -167,4 +167,29 @@ final class JSONToYAMLTests: XCTestCase {
             XCTAssertTrue(error is JSONParseError)
         }
     }
+
+    // MARK: - 其他 YAML 解析器会读错的字符串
+
+    func testQuotesStringsReadDifferentlyByYAML11() {
+        for text in ["<<", "=", "12:30", "1:30:45.5", "2024-1-5", "0xFFFFFFFFFFFFFFFFFF", "+0x1F"] {
+            XCTAssertEqual(JSONToYAMLLogic.emit(.string(text)), "\"\(text)\"")
+        }
+        for text in ["1.2.3", "192.168.1.1", "3306:tcp", "a=b", "2024-Q1"] {
+            XCTAssertEqual(JSONToYAMLLogic.emit(.string(text)), text)
+        }
+    }
+
+    func testEscapesNonPrintableScalars() {
+        XCTAssertEqual(JSONToYAMLLogic.emit(.string("\u{80}\u{9F}\u{FEFF}\u{FFFF}\u{7F}")), #""\u0080\u009f\ufeff\uffff\u007f""#)
+    }
+
+    func testCombiningMarksDoNotHideSyntax() throws {
+        for text in ["\"\u{0301}x", "a: \u{0301}b", "a \u{0301}#", "[\u{0301}", "\u{0301}", "a,\u{0301}", "\\\u{0301}"] {
+            let yaml = JSONToYAMLLogic.emit(.object([JSONMember(key: text, value: .string(text))]))
+            guard case .object(let members) = try YAMLToJSONLogic.parseYAML(yaml),
+                  case .string(let value)? = members.first?.value else { return XCTFail(yaml) }
+            XCTAssertEqual(Array(members[0].key.unicodeScalars), Array(text.unicodeScalars))
+            XCTAssertEqual(Array(value.unicodeScalars), Array(text.unicodeScalars))
+        }
+    }
 }

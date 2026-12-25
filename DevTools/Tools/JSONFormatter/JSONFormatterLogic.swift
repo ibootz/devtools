@@ -60,17 +60,23 @@ enum JSONFormatterLogic {
     }
 
     private static func rewrite(_ input: String, indent: String?, options: Options) throws -> String {
-        JSONDocument.serialize(
-            try JSONDocument.parse(input, duplicateKeys: .keepAll),
-            indent: indent,
-            sortKeys: options.sortKeys,
-            escapeNonASCII: options.escapeNonASCII
-        )
+        try DeepStack.run {
+            JSONDocument.serialize(
+                try JSONDocument.parse(input, duplicateKeys: .keepAll),
+                indent: indent,
+                sortKeys: options.sortKeys,
+                escapeNonASCII: options.escapeNonASCII
+            )
+        }
     }
 
     /// 校验 JSON 是否合法；合法时返回类型与摘要，非法时抛出 `JSONParseError`。
     static func validate(_ input: String) throws -> ValidationInfo {
-        switch try JSONDocument.parse(input, duplicateKeys: .keepAll) {
+        try DeepStack.run { describe(try JSONDocument.parse(input, duplicateKeys: .keepAll)) }
+    }
+
+    private static func describe(_ value: JSONValue) -> ValidationInfo {
+        switch value {
         case .object(let members):
             return ValidationInfo(valueType: "Object", summary: "有效的 JSON：对象（\(members.count) 个键）")
         case .array(let items):
