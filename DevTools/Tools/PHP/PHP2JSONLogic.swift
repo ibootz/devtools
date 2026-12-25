@@ -238,8 +238,8 @@ private struct PHP2JSONParser {
         let closing: Unicode.Scalar = short ? "]" : ")"
         depth += 1
         defer { depth -= 1 }
-        guard depth <= PHPText.maxDepth else {
-            throw PHP2JSONLogic.ParseError.invalidSyntax("嵌套超过 \(PHPText.maxDepth) 层", offset: index)
+        guard depth <= JSONDocument.maxDepth else {
+            throw PHP2JSONLogic.ParseError.invalidSyntax("嵌套超过 \(JSONDocument.maxDepth) 层", offset: index)
         }
         index += 1 // 消费 '[' 或 '('
 
@@ -320,7 +320,7 @@ private struct PHP2JSONParser {
         case .bool(let flag):
             return .int(flag ? 1 : 0)
         case .null:
-            return .string("")
+            return .string(ExactKey(""))
         default:
             throw PHP2JSONLogic.ParseError.invalidSyntax("数组键必须是整数或字符串", offset: index)
         }
@@ -501,7 +501,7 @@ private struct PHP2JSONParser {
             index += 1
             switch scalar {
             case "\"":
-                guard let text = PHPText.strictUTF8(bytes) else {
+                guard let text = String(strictUTF8: bytes) else {
                     throw PHP2JSONLogic.ParseError.invalidSyntax("字符串不是合法的 UTF-8", offset: start)
                 }
                 return text

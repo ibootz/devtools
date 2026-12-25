@@ -190,7 +190,7 @@ private struct PHPUnserializerReader {
             try expect(0x7B, "'{'")
             var entries = PHPArrayBuilder()
             if includeClassName {
-                entries.set(.string("__class"), .string(className))
+                entries.set(.string(ExactKey("__class")), .string(className))
             }
             try parseEntries(count: count, into: &entries, from: start)
             return entries.objectValue
@@ -207,8 +207,8 @@ private struct PHPUnserializerReader {
     private mutating func parseEntries(count: Int, into entries: inout PHPArrayBuilder, from start: Int) throws {
         depth += 1
         defer { depth -= 1 }
-        guard depth <= PHPText.maxDepth else {
-            throw PHPUnserializerLogic.ParseError.syntaxError("嵌套超过 \(PHPText.maxDepth) 层", offset: start)
+        guard depth <= JSONDocument.maxDepth else {
+            throw PHPUnserializerLogic.ParseError.syntaxError("嵌套超过 \(JSONDocument.maxDepth) 层", offset: start)
         }
         for _ in 0..<count {
             let key = try parseKey()
@@ -278,7 +278,7 @@ private struct PHPUnserializerReader {
             )
         }
         let slice = bytes[position..<(position + count)]
-        guard let text = PHPText.strictUTF8(slice) else {
+        guard let text = String(strictUTF8: slice) else {
             throw PHPUnserializerLogic.ParseError.invalidUTF8(offset: start)
         }
         position += count

@@ -242,7 +242,7 @@ final class CurlToCodeTests: XCTestCase {
 
         let swift = try CurlToCodeLogic.convert(command, to: .swift)
         XCTAssertTrue(swift.contains(#"let boundary = "Boundary-\(UUID().uuidString)""#))
-        XCTAssertTrue(swift.contains(#"appendBody("Content-Disposition: form-data; name=\"file\"; filename=\"/tmp/a.png\"\r\n\r\n")"#))
+        XCTAssertTrue(swift.contains(#"appendBody("Content-Disposition: form-data; name=\"file\"; filename=\"a.png\"\r\n\r\n")"#))
         XCTAssertTrue(swift.contains(#"request.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")"#))
         XCTAssertTrue(swift.contains("request.httpBody = body"))
 

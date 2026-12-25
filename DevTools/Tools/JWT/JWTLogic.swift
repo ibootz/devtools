@@ -156,6 +156,10 @@ enum JWTLogic {
     ///   - token: 完整 JWT，可带 `Bearer ` 前缀与首尾空白。
     ///   - now: 用于过期判定的当前时间，测试可注入。
     static func decode(_ token: String, now: Date = Date()) throws -> JWTDecoded {
+        try DeepStack.run { try decodeParts(of: token, now: now) }
+    }
+
+    private static func decodeParts(of token: String, now: Date) throws -> JWTDecoded {
         let text = sanitize(token)
         guard !text.isEmpty else { throw JWTError.emptyInput }
 

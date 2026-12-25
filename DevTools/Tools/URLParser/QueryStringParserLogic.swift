@@ -157,12 +157,11 @@ enum QueryStringParserLogic {
     }
 
     /// 按 key 分组：保持 key 首次出现的顺序，每个 key 下的值保持原顺序。
-    /// key 按 UTF-8 字节比较：`String ==` 会把 NFC 与 NFD 写法合成一组。
     static func group(_ items: [QueryItem]) -> [GroupedQueryItem] {
         var groups: [(name: String, values: [String])] = []
-        var positions: [[UInt8]: Int] = [:]
+        var positions: [ExactKey: Int] = [:]
         for item in items {
-            let key = Array(item.name.utf8)
+            let key = ExactKey(item.name)
             if let position = positions[key] {
                 groups[position].values.append(item.value)
             } else {

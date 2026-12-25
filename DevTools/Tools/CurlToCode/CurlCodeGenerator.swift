@@ -109,7 +109,7 @@ extension CurlToCodeLogic {
             for field in request.formFields {
                 var disposition = "Content-Disposition: form-data; name=\"\(dispositionValue(field.name))\""
                 if field.isFile || field.filename != nil {
-                    disposition += "; filename=\"\(dispositionValue(field.filename ?? field.value))\""
+                    disposition += "; filename=\"\(dispositionValue(field.filename ?? (field.value as NSString).lastPathComponent))\""
                 }
                 disposition += "\r\n"
                 if let type = field.contentType { disposition += "Content-Type: \(type)\r\n" }

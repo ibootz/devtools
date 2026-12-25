@@ -425,4 +425,11 @@ final class JWTTests: XCTestCase {
         let compact = decoded.payloadJSON.filter { !$0.isWhitespace }
         XCTAssertEqual(compact, payload)
     }
+
+    func testDeepPayloadOnSmallStack() throws {
+        let nested = String(repeating: "[", count: 1500) + String(repeating: "]", count: 1500)
+        let parts = [#"{"alg":"none"}"#, #"{"a":\#(nested)}"#].map { JWTLogic.base64URLEncode(Data($0.utf8)) }
+        let decoded = try onSmallStack { try JWTLogic.decode(parts.joined(separator: ".") + ".") }
+        XCTAssertEqual(decoded.payloadJSON.filter { $0 == "[" }.count, 1500)
+    }
 }
