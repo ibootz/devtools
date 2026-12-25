@@ -88,4 +88,25 @@ final class JSON2PHPTests: XCTestCase {
             XCTAssertEqual(error as? JSONParseError, JSONParseError(message: "意外的输入结束：期望一个 JSON 值", line: 1, column: 1))
         }
     }
+
+    /// 引号和反斜杠后面跟组合字符时，两者是同一个 Character，仍须转义。
+    func testEscapesQuoteFollowedByCombiningMark() throws {
+        XCTAssertEqual(JSON2PHPLogic.singleQuoted("'\u{301}x\\\u{301}"), "'\\'\u{301}x\\\\\u{301}'")
+        XCTAssertEqual(
+            try JSON2PHPLogic.convert("{\"a'\u{301}\":\"'\u{301}\"}", options: .init(prettyPrinted: false)),
+            "['a\\'\u{301}' => '\\'\u{301}']"
+        )
+    }
+
+    /// PHP 把 -9223372036854775808 读成负号加溢出的浮点数，var_export 因此写成减法。
+    func testMinimumIntegerStaysInteger() throws {
+        XCTAssertEqual(try JSON2PHPLogic.convert("-9223372036854775808"), "-9223372036854775807-1")
+        XCTAssertEqual(try PHP2JSONLogic.convert("-9223372036854775807-1"), "-9223372036854775808")
+    }
+
+    func testDeepNestingOnSmallStack() throws {
+        let json = String(repeating: "[", count: 2000) + String(repeating: "]", count: 2000)
+        let output = try onSmallStack { try JSON2PHPLogic.convert(json, options: .init(prettyPrinted: false)) }
+        XCTAssertEqual(output, json)
+    }
 }

@@ -69,16 +69,19 @@ enum QueryStringParserLogic {
 
         // 1. 片段（# 之后全部算 fragment，里面可以再出现 ?）
         var fragment: String? = nil
-        if let hashIndex = rest.firstIndex(of: "#") {
-            fragment = String(rest[rest.index(after: hashIndex)...])
-            rest = String(rest[..<hashIndex])
+        if let parts = split(rest, at: "#") {
+            rest = parts.before
+            fragment = parts.after
         }
 
-        // 2. 查询串（? 之后、# 之前）
+        // 2. 查询串（? 之后、# 之前）；整段就是查询串时，值里可以有未编码的 / 与 ?
         var rawQuery: String? = nil
-        if let queryIndex = rest.firstIndex(of: "?") {
-            rawQuery = String(rest[rest.index(after: queryIndex)...])
-            rest = String(rest[..<queryIndex])
+        if isBareQuery(rest) {
+            rawQuery = rest
+            rest = ""
+        } else if let parts = split(rest, at: "?") {
+            rest = parts.before
+            rawQuery = parts.after
         }
 
         var scheme: String? = nil
@@ -88,7 +91,9 @@ enum QueryStringParserLogic {
         var port: Int? = nil
         var path = ""
 
-        if let schemeRange = rest.range(of: "://") {
+        // 「://」之前出现过 / 时它属于路径，例如 /go/https://example.com
+        if let schemeRange = rest.range(of: "://", options: .literal),
+           !rest[..<schemeRange.lowerBound].unicodeScalars.contains("/") {
             let schemePart = String(rest[..<schemeRange.lowerBound])
             guard isValidScheme(schemePart) else {
                 throw QueryStringParserError.invalidScheme(schemePart)
@@ -113,11 +118,6 @@ enum QueryStringParserLogic {
             port = authorityParts.port
             path = pathPart
         } else {
-            // 没有协议头：识别纯查询串（如 a=1&b=2），其余按相对路径处理
-            if rawQuery == nil && !rest.hasPrefix("/") && rest.contains("=") && !rest.contains("/") {
-                rawQuery = rest
-                rest = ""
-            }
             path = rest
         }
 
@@ -146,17 +146,9 @@ enum QueryStringParserLogic {
     /// 解析查询串（不含前导 `?`）。保留顺序与重复 key；没有 `=` 的段 value 为空字符串。
     static func parseQuery(_ query: String, options: Options = Options()) -> [QueryItem] {
         var items: [QueryItem] = []
-        for part in query.split(separator: "&", omittingEmptySubsequences: true) {
+        for part in query.unicodeScalars.split(separator: "&", omittingEmptySubsequences: true) {
             let segment = String(part)
-            let rawName: String
-            let rawValue: String
-            if let equalIndex = segment.firstIndex(of: "=") {
-                rawName = String(segment[..<equalIndex])
-                rawValue = String(segment[segment.index(after: equalIndex)...])
-            } else {
-                rawName = segment
-                rawValue = ""
-            }
+            let (rawName, rawValue) = split(segment, at: "=") ?? (segment, "")
             let name = options.decode ? percentDecode(rawName, plusAsSpace: options.plusAsSpace) : rawName
             let value = options.decode ? percentDecode(rawValue, plusAsSpace: options.plusAsSpace) : rawValue
             items.append(QueryItem(name: name, value: value))
@@ -165,19 +157,20 @@ enum QueryStringParserLogic {
     }
 
     /// 按 key 分组：保持 key 首次出现的顺序，每个 key 下的值保持原顺序。
+    /// key 按 UTF-8 字节比较：`String ==` 会把 NFC 与 NFD 写法合成一组。
     static func group(_ items: [QueryItem]) -> [GroupedQueryItem] {
-        var order: [String] = []
-        var valuesByName: [String: [String]] = [:]
+        var groups: [(name: String, values: [String])] = []
+        var positions: [[UInt8]: Int] = [:]
         for item in items {
-            if valuesByName[item.name] == nil {
-                order.append(item.name)
-                valuesByName[item.name] = []
+            let key = Array(item.name.utf8)
+            if let position = positions[key] {
+                groups[position].values.append(item.value)
+            } else {
+                positions[key] = groups.count
+                groups.append((name: item.name, values: [item.value]))
             }
-            var values = valuesByName[item.name] ?? []
-            values.append(item.value)
-            valuesByName[item.name] = values
         }
-        return order.map { GroupedQueryItem(name: $0, values: valuesByName[$0] ?? []) }
+        return groups.map { GroupedQueryItem(name: $0.name, values: $0.values) }
     }
 
     /// 百分号解码；`plusAsSpace` 为 true 时把 `+` 解成空格。非法的 `%XX` 按字面保留。
@@ -236,11 +229,41 @@ enum QueryStringParserLogic {
         return JSONMember(key: key, value: .null)
     }
 
-    private static func splitAuthorityAndPath(_ text: String) -> (authority: String, path: String) {
-        if let slashIndex = text.firstIndex(of: "/") {
-            return (String(text[..<slashIndex]), String(text[slashIndex...]))
+    /// 在第一个分隔符处切成两段（不含分隔符）；没有分隔符时返回 nil。
+    /// 按标量查找：按 Character 查找时，分隔符会与其后的组合字符并成一个字符而认不出来。
+    private static func split(_ text: String, at separator: Unicode.Scalar) -> (before: String, after: String)? {
+        let scalars = text.unicodeScalars
+        guard let index = scalars.firstIndex(of: separator) else { return nil }
+        return (String(scalars[..<index]), String(scalars[scalars.index(after: index)...]))
+    }
+
+    /// 同上，但在最后一个分隔符处切。
+    private static func splitLast(_ text: String, at separator: Unicode.Scalar) -> (before: String, after: String)? {
+        let scalars = text.unicodeScalars
+        guard let index = scalars.lastIndex(of: separator) else { return nil }
+        return (String(scalars[..<index]), String(scalars[scalars.index(after: index)...]))
+    }
+
+    /// 整段文本是否为不带前导 `?` 的查询串，如 a=1&b=2、next=/home、url=https://example.com/?x=1。
+    private static func isBareQuery(_ text: String) -> Bool {
+        for scalar in text.unicodeScalars {
+            switch scalar {
+            case "=":
+                // 「=」之后又有 ? 时，只有值本身是完整 URL 才算查询串，否则 = 属于路径。
+                guard let mark = split(text, at: "?") else { return true }
+                return mark.before.range(of: "://", options: .literal) != nil
+            case "/", "?":
+                return false
+            default:
+                continue
+            }
         }
-        return (text, "")
+        return false
+    }
+
+    private static func splitAuthorityAndPath(_ text: String) -> (authority: String, path: String) {
+        guard let parts = split(text, at: "/") else { return (text, "") }
+        return (parts.before, "/" + parts.after)
     }
 
     private static func parseAuthority(
@@ -251,17 +274,13 @@ enum QueryStringParserLogic {
         var username: String? = nil
         var password: String? = nil
 
-        if let atIndex = authority.firstIndex(of: "@") {
-            let userinfo = String(authority[..<atIndex])
-            hostPort = String(authority[authority.index(after: atIndex)...])
-            if let colonIndex = userinfo.firstIndex(of: ":") {
-                let rawUser = String(userinfo[..<colonIndex])
-                let rawPass = String(userinfo[userinfo.index(after: colonIndex)...])
-                username = options.decode ? percentDecode(rawUser, plusAsSpace: false) : rawUser
-                password = options.decode ? percentDecode(rawPass, plusAsSpace: false) : rawPass
-            } else {
-                username = options.decode ? percentDecode(userinfo, plusAsSpace: false) : userinfo
-            }
+        // 密码里可能有未编码的 @，主机里不会有，所以取最后一个（与浏览器一致）。
+        if let parts = splitLast(authority, at: "@") {
+            hostPort = parts.after
+            let userinfo = split(parts.before, at: ":")
+            let rawUser = userinfo?.before ?? parts.before
+            username = options.decode ? percentDecode(rawUser, plusAsSpace: false) : rawUser
+            password = userinfo.map { options.decode ? percentDecode($0.after, plusAsSpace: false) : $0.after }
         }
 
         var host: String? = nil
@@ -285,17 +304,17 @@ enum QueryStringParserLogic {
             } else {
                 throw QueryStringParserError.invalidHost(hostPort)
             }
-        } else if let colonIndex = hostPort.lastIndex(of: ":") {
-            let hostPart = String(hostPort[..<colonIndex])
-            let portPart = String(hostPort[hostPort.index(after: colonIndex)...])
-            if portPart.isEmpty {
-                host = hostPart.isEmpty ? nil : hostPart.lowercased()
-            } else {
-                port = try validatedPort(portPart)
-                host = hostPart.isEmpty ? nil : hostPart.lowercased()
-            }
         } else {
-            host = hostPort.isEmpty ? nil : hostPort.lowercased()
+            let parts = splitLast(hostPort, at: ":")
+            let hostPart = parts?.before ?? hostPort
+            // IPv6 地址必须写在方括号里，否则分不清末段是不是端口。
+            guard !hostPart.unicodeScalars.contains(":") else {
+                throw QueryStringParserError.invalidHost(hostPort)
+            }
+            if let portText = parts?.after, !portText.isEmpty {
+                port = try validatedPort(portText)
+            }
+            host = hostPart.isEmpty ? nil : hostPart.lowercased()
         }
 
         return (username, password, host, port)

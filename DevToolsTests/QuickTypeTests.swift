@@ -460,6 +460,97 @@ final class QuickTypeTests: XCTestCase {
         }
     }
 
+    // MARK: 名称与推断
+
+    /// 空数组提供不了元素类型，应采用同一位置其他样本的类型。
+    func testEmptyArrayDoesNotWidenElementType() throws {
+        XCTAssertEqual(try QuickTypeLogic.convert(#"[{"tags":[]},{"tags":["a"]}]"#), """
+        export interface RootElement {
+            tags: string[];
+        }
+
+        export type Root = RootElement[];
+        """)
+    }
+
+    /// 根不是对象时，根名留给类型别名，嵌套的 root 字段不能再用它。
+    func testRootAliasDoesNotCollideWithNestedType() throws {
+        XCTAssertEqual(try QuickTypeLogic.convert(#"[{"root":{"a":1}}]"#, options: .init(language: .swift)), """
+        import Foundation
+
+        struct RootElement: Codable {
+            let root: RootElementRoot
+        }
+
+        struct RootElementRoot: Codable {
+            let a: Int
+        }
+
+        typealias Root = [RootElement]
+        """)
+    }
+
+    func testSwiftInvalidIdentifiers() throws {
+        XCTAssertEqual(
+            try QuickTypeLogic.convert(#"{"²":1,"precedencegroup":2,"a`b":3}"#, options: .init(language: .swift)), """
+            import Foundation
+
+            struct Root: Codable {
+                let field: Int
+                let precedencegroup_: Int
+                let aB: Int
+
+                enum CodingKeys: String, CodingKey {
+                    case field = "²"
+                    case precedencegroup_ = "precedencegroup"
+                    case aB = "a`b"
+                }
+            }
+            """
+        )
+    }
+
+    /// encoding/json 只处理大写字母开头的字段；标签 `-` 表示忽略；标签里的逗号是选项分隔符。
+    func testGoFieldsReachableByEncodingJSON() throws {
+        let output = try QuickTypeLogic.convert(#"{"名称":1,"-":2,"a,b":3}"#, options: .init(language: .go))
+        XCTAssertTrue(output.contains(#"Field名称 int64 `json:"名称"`"#), output)
+        XCTAssertTrue(output.contains(#"`json:"-,"`"#), output)
+        XCTAssertTrue(output.contains(#"// encoding/json cannot match key "a,b""#), output)
+    }
+
+    func testReservedRootNameIsRejected() {
+        XCTAssertThrowsError(try QuickTypeLogic.convert("[1]", options: .init(rootName: "String", language: .swift))) { error in
+            guard case .invalidRootName? = error as? QuickTypeError else {
+                return XCTFail("期望 invalidRootName，实际 \(error)")
+            }
+        }
+    }
+
+    // MARK: 规模
+
+    func testDeepNestingOnSmallStack() throws {
+        let json = String(repeating: "[", count: 2000) + "1" + String(repeating: "]", count: 2000)
+        let output = try onSmallStack { try QuickTypeLogic.convert(json) }
+        XCTAssertEqual(output, "export type Root = number" + String(repeating: "[]", count: 2000) + ";")
+    }
+
+    /// 每一层对象都曾重复推断内层，耗时随深度急剧增长。
+    func testDeepObjectsScale() throws {
+        let json = String(repeating: #"{"a":"#, count: 1500) + "1" + String(repeating: "}", count: 1500)
+        try assertScales {
+            let output = try onSmallStack { try QuickTypeLogic.convert(json) }
+            XCTAssertEqual(output.components(separatedBy: "export interface ").count - 1, 1500)
+        }
+    }
+
+    func testManyDistinctObjectsScale() throws {
+        let members = (0..<20_000).map { #""a\#($0)":{"f\#($0)":{"k\#($0)":1}}"# }
+        try assertScales {
+            let output = try QuickTypeLogic.convert("{" + members.joined(separator: ",") + "}")
+            XCTAssertEqual(output.components(separatedBy: "export interface ").count - 1, 40_001)
+        }
+    }
+
     private func assertInvalidRootName(_ json: String, rootName: String, file: StaticString = #filePath, line: UInt = #line) {
         XCTAssertThrowsError(try QuickTypeLogic.convert(json, options: QuickTypeOptions(rootName: rootName)), file: file, line: line) { error in
             guard let quickTypeError = error as? QuickTypeError, case .invalidRootName(_) = quickTypeError else {

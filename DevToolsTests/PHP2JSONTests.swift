@@ -158,4 +158,61 @@ final class PHP2JSONTests: XCTestCase {
             )
         }
     }
+
+    func testIntegerLiteralForms() throws {
+        XCTAssertEqual(
+            try compact("[0x1F, 0b101, 0B1, 0o17, 0O7, 017, 1_000, 0]"),
+            "[31,5,1,15,7,15,1000,0]"
+        )
+        assertSyntaxError("[1, 09]", "无效的八进制数字", offset: 4)
+    }
+
+    /// 双引号字符串里的 \xHH 与八进制转义是字节，几个字节拼成一个 UTF-8 字符。
+    func testDoubleQuotedByteEscapes() throws {
+        XCTAssertEqual(try compact(#""\xE4\xB8\xAD\u{4e2d}\101\X41""#), "\"中中AA\"")
+        XCTAssertEqual(try compact(#""\344\270\255""#), "\"中\"")
+        assertSyntaxError(#""\xff""#, "字符串不是合法的 UTF-8", offset: 0)
+    }
+
+    /// 键 PHP_INT_MAX 之后再追加，PHP 抛 “Cannot add element to the array as the next element is already occupied”。
+    func testAppendAfterMaximumIndex() throws {
+        assertSyntaxError("[9223372036854775807 => 1, 2]", "无法追加元素：下一个整数键已被占用", offset: 27)
+        XCTAssertEqual(try compact("[9223372036854775807 => 1]"), #"{"9223372036854775807":1}"#)
+    }
+
+    /// PHP 按字节比较键，é 的两种 Unicode 写法是两个键。
+    func testKeysCompareByBytes() throws {
+        let output = try compact("['\u{e9}' => 1, 'e\u{301}' => 2]")
+        XCTAssertEqual(Array(output.utf8), Array("{\"\u{e9}\":1,\"e\u{301}\":2}".utf8))
+    }
+
+    func testDeepNestingOnSmallStack() throws {
+        let nested = { (depth: Int) in String(repeating: "[", count: depth) + String(repeating: "]", count: depth) }
+        let output = try onSmallStack { try PHP2JSONLogic.convert(nested(2000), options: .init(prettyPrinted: false)) }
+        XCTAssertEqual(output, nested(2000))
+        for depth in [2001, 50_000] {
+            XCTAssertThrowsError(try onSmallStack { try PHP2JSONLogic.convert(nested(depth)) }) { error in
+                XCTAssertEqual(error as? PHP2JSONLogic.ParseError, .invalidSyntax("嵌套超过 2000 层", offset: 2000))
+            }
+        }
+    }
+
+    func testManyElementsScale() throws {
+        let list = "[" + (0..<150_000).map(String.init).joined(separator: ",") + "]"
+        try assertScales { XCTAssertEqual(try compact(list), list) }
+    }
+
+    private func compact(_ input: String) throws -> String {
+        try PHP2JSONLogic.convert(input, options: .init(prettyPrinted: false))
+    }
+
+    private func assertSyntaxError(
+        _ input: String, _ message: String, offset: Int, file: StaticString = #filePath, line: UInt = #line
+    ) {
+        XCTAssertThrowsError(try PHP2JSONLogic.convert(input), file: file, line: line) { error in
+            XCTAssertEqual(
+                error as? PHP2JSONLogic.ParseError, .invalidSyntax(message, offset: offset), file: file, line: line
+            )
+        }
+    }
 }

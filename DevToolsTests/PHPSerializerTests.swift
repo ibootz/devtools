@@ -102,4 +102,23 @@ final class PHPSerializerTests: XCTestCase {
             XCTAssertEqual(error as? PHPSerializerLogic.SerializeError, .invalidClassName(""))
         }
     }
+
+    /// PHP 数组会把规范写法的十进制整数键转成 int；对象属性名始终是字符串。
+    func testIntegerLikeKeys() throws {
+        let json = #"{"1":"a","-5":"b","01":"c","-0":"d","9223372036854775808":"e"}"#
+        XCTAssertEqual(
+            try PHPSerializerLogic.serialize(json),
+            #"a:5:{i:1;s:1:"a";i:-5;s:1:"b";s:2:"01";s:1:"c";s:2:"-0";s:1:"d";s:19:"9223372036854775808";s:1:"e";}"#
+        )
+        XCTAssertEqual(
+            try PHPSerializerLogic.serialize(#"{"1":2}"#, options: .init(objectsAsStdClass: true)),
+            #"O:8:"stdClass":1:{s:1:"1";i:2;}"#
+        )
+    }
+
+    func testDeepNestingOnSmallStack() throws {
+        let json = String(repeating: "[", count: 2000) + String(repeating: "]", count: 2000)
+        let expected = String(repeating: "a:1:{i:0;", count: 1999) + "a:0:{}" + String(repeating: "}", count: 1999)
+        XCTAssertEqual(try onSmallStack { try PHPSerializerLogic.serialize(json) }, expected)
+    }
 }
