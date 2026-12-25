@@ -94,18 +94,18 @@ final class UnixTimeTests: XCTestCase {
 
     func testRelativeStringPastUnits() {
         let now = Date(timeIntervalSince1970: 2_000_000_000)
-        XCTAssertEqual(UnixTimeParser.relativeString(from: now.addingTimeInterval(-30), to: now), "30 sec ago")
-        XCTAssertEqual(UnixTimeParser.relativeString(from: now.addingTimeInterval(-90), to: now), "1 min ago")
-        XCTAssertEqual(UnixTimeParser.relativeString(from: now.addingTimeInterval(-7_200), to: now), "2 hr ago")
-        XCTAssertEqual(UnixTimeParser.relativeString(from: now.addingTimeInterval(-259_200), to: now), "3 d ago")
-        XCTAssertEqual(UnixTimeParser.relativeString(from: now.addingTimeInterval(-5_184_000), to: now), "2 mo ago")
-        XCTAssertEqual(UnixTimeParser.relativeString(from: now.addingTimeInterval(-63_072_000), to: now), "2 yr ago")
+        XCTAssertEqual(UnixTimeParser.relativeString(from: now.addingTimeInterval(-30), to: now), "30 秒前")
+        XCTAssertEqual(UnixTimeParser.relativeString(from: now.addingTimeInterval(-90), to: now), "1 分钟前")
+        XCTAssertEqual(UnixTimeParser.relativeString(from: now.addingTimeInterval(-7_200), to: now), "2 小时前")
+        XCTAssertEqual(UnixTimeParser.relativeString(from: now.addingTimeInterval(-259_200), to: now), "3 天前")
+        XCTAssertEqual(UnixTimeParser.relativeString(from: now.addingTimeInterval(-5_184_000), to: now), "2 个月前")
+        XCTAssertEqual(UnixTimeParser.relativeString(from: now.addingTimeInterval(-63_072_000), to: now), "2 年前")
     }
 
     func testRelativeStringFuture() {
         let now = Date(timeIntervalSince1970: 2_000_000_000)
-        XCTAssertEqual(UnixTimeParser.relativeString(from: now.addingTimeInterval(120), to: now), "2 min from now")
-        XCTAssertEqual(UnixTimeParser.relativeString(from: now, to: now), "0 sec ago")
+        XCTAssertEqual(UnixTimeParser.relativeString(from: now.addingTimeInterval(120), to: now), "2 分钟后")
+        XCTAssertEqual(UnixTimeParser.relativeString(from: now, to: now), "现在")
     }
 
     // MARK: - 结果与格式化
@@ -132,9 +132,7 @@ final class UnixTimeTests: XCTestCase {
         let date = Date(timeIntervalSince1970: 0)
         let shanghai = TimeZone(secondsFromGMT: 8 * 3600)!
         let text = UnixTimeParser.format(date: date, in: shanghai)
-        XCTAssertTrue(text.hasPrefix("08:00:00"), "实际输出：\(text)")
-        XCTAssertTrue(text.contains("1970"), "实际输出：\(text)")
-        XCTAssertTrue(text.contains("01"), "实际输出：\(text)")
+        XCTAssertTrue(text.hasPrefix("1970-01-01 08:00:00 "), "实际输出：\(text)")
     }
 
     func testOtherFormatStringsAreValidPatterns() {
@@ -214,14 +212,69 @@ final class UnixTimeTests: XCTestCase {
         XCTAssertNotNil(UnixTimeParser.parse(input: "2024-12-31T00:00:00Z", format: .iso8601))
     }
 
-    func testLeapYearIgnoresSystemCalendarEra() {
-        // 佛历 2567 年即公历 2024 年
-        var buddhist = Calendar(identifier: .buddhist)
-        buddhist.timeZone = TimeZone(identifier: "UTC")!
-        let result = UnixTimeParser.makeResult(date: Date(timeIntervalSince1970: 1_709_208_000), calendar: buddhist)
-        XCTAssertTrue(result.isLeapYear)
-        XCTAssertEqual(result.dayOfYear, 60)
-        let y2023 = UnixTimeParser.makeResult(date: Date(timeIntervalSince1970: 1_700_000_000), calendar: buddhist)
-        XCTAssertFalse(y2023.isLeapYear)
+    func testISO8601WithoutTimeOrZoneUsesGivenTimeZone() {
+        let shanghai = TimeZone(identifier: "Asia/Shanghai")!
+        // 期望值由 python3 datetime + zoneinfo 算出
+        let cases: [(String, Double)] = [
+            ("2024-02-29", 1_709_136_000), ("2024-02-29 12:00", 1_709_179_200),
+            ("2024-02-29T12:00:30", 1_709_179_230), ("2024-02-29 12:00:00+0530", 1_709_188_200),
+            ("2024-02-29T12:00:00-08", 1_709_236_800), ("2024-02-29t12:00:00z", 1_709_208_000),
+        ]
+        for (text, expected) in cases {
+            XCTAssertEqual(UnixTimeParser.parseISO(text, timeZone: shanghai)?.timeIntervalSince1970, expected, text)
+        }
+        // 纽约 2024-03-10 02:00 起为夏令时
+        let newYork = TimeZone(identifier: "America/New_York")!
+        XCTAssertEqual(UnixTimeParser.parseISO("2024-03-10 01:59:59", timeZone: newYork)?.timeIntervalSince1970, 1_710_053_999)
+        XCTAssertEqual(UnixTimeParser.parseISO("2024-03-10 03:00:00", timeZone: newYork)?.timeIntervalSince1970, 1_710_054_000)
+        for text in ["2024-2-9", "2024-02-29T", "2024-02-29T24:00:00Z", "2024-02-29T12", "2024-02-29T12:60:00Z", "2024-02-29Z"] {
+            XCTAssertNil(UnixTimeParser.parseISO(text), text)
+        }
+    }
+
+    func testDetectFormatPrefersDateOverSubtraction() {
+        XCTAssertEqual(UnixTimeParser.detectFormat(input: "2024-01-15", start: 946_684_800, end: 32_503_593_600), .iso8601)
+        XCTAssertEqual(UnixTimeParser.detectFormat(input: "1700000000-3600", start: 946_684_800, end: 32_503_593_600), .seconds)
+    }
+
+    func testDatesBefore1582FollowISO8601() {
+        // Go 与 .NET 的零值时间
+        let zero = UnixTimeParser.makeResult(date: Date(timeIntervalSince1970: -62_135_596_800), timeZone: .gmt)
+        XCTAssertEqual(zero.utc, "0001-01-01T00:00:00Z")
+        XCTAssertEqual(zero.dayOfYear, 1)
+        XCTAssertEqual(zero.otherFormats[2], "0001-01-01")
+        XCTAssertEqual(UnixTimeParser.parseISO("0001-01-01T00:00:00Z")?.timeIntervalSince1970, -62_135_596_800)
+        XCTAssertEqual(UnixTimeParser.parseISO("1582-10-14T00:00:00Z")?.timeIntervalSince1970, -12_219_379_200)
+        XCTAssertNil(UnixTimeParser.parseISO("1500-02-29T00:00:00Z"))
+    }
+
+    func testLocalTimeAndISOWeek() {
+        let shanghai = TimeZone(identifier: "Asia/Shanghai")!
+        // 期望周序由 python3 date.isocalendar() 算出
+        for (text, week, day) in [
+            ("1970-01-01", 1, 1), ("2021-01-03", 53, 3), ("2024-12-30", 1, 365), ("2020-12-31", 53, 366), ("2023-01-01", 52, 1),
+        ] {
+            let result = UnixTimeParser.makeResult(
+                date: UnixTimeParser.parseISO(text, timeZone: shanghai)!, timeZone: shanghai
+            )
+            XCTAssertEqual(result.local, "\(text)T00:00:00+08:00")
+            XCTAssertEqual(result.weekOfYear, week, text)
+            XCTAssertEqual(result.dayOfYear, day, text)
+        }
+        let early = UnixTimeParser.makeResult(date: Date(timeIntervalSince1970: -2_300_000_000), timeZone: shanghai)
+        XCTAssertEqual(early.local, "1897-02-11T23:12:23+08:05:43")
+    }
+
+    func testCivilDateMatchesCalendarSince1583() {
+        var calendar = Calendar(identifier: .iso8601)
+        calendar.timeZone = .gmt
+        for days in stride(from: -141_000, through: 1_000_000, by: 97) {
+            let civil = CivilDate(daysSinceEpoch: days)
+            let date = Date(timeIntervalSince1970: Double(days) * 86_400)
+            let expected = calendar.dateComponents([.year, .month, .day, .weekOfYear], from: date)
+            XCTAssertEqual([civil.year, civil.month, civil.day, civil.isoWeek],
+                           [expected.year!, expected.month!, expected.day!, expected.weekOfYear!])
+            XCTAssertEqual(CivilDate(year: civil.year, month: civil.month, day: civil.day), civil)
+        }
     }
 }

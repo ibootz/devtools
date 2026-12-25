@@ -7,7 +7,7 @@ struct UnixTimeView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: Theme.Spacing.regular) {
-            LineInput("时间", text: $model.input, placeholder: "Unix 时间戳、ISO 8601 日期或算式")
+            LineInput("时间", text: $model.input, placeholder: "时间戳、日期（如 2024-02-29 12:00:00）或算式")
             OptionBar {
                 OptionField("输入格式") {
                     Picker("输入格式", selection: $model.format) {

@@ -65,9 +65,9 @@ struct CronParserView: View {
             ResultItem("分", numbers(expression.minute)),
             ResultItem("时", numbers(expression.hour)),
             ResultItem("日", numbers(expression.dayOfMonth)),
-            ResultItem("月", expression.month.sorted().map { CronParserLogic.monthName(for: $0) }.joined(separator: ", ")),
-            ResultItem("周", expression.dayOfWeek.sorted().map { CronParserLogic.weekdayName(for: $0) }.joined(separator: ", ")),
-            ResultItem("日与周", expression.usesDayOrSemantics ? "满足任一即执行（两者都有限制）" : "同时满足才执行"),
+            ResultItem("月", expression.month.sorted().map { CronParserLogic.monthName(for: $0) }.joined(separator: "、")),
+            ResultItem("周", expression.dayOfWeek.sorted().map { CronParserLogic.weekdayName(for: $0) }.joined(separator: "、")),
+            ResultItem("日与周", expression.dayRule),
         ]
         if expression.raw.hasPrefix("@") { items.insert(ResultItem("宏展开", expression.expanded), at: 0) }
         return items

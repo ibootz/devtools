@@ -28,7 +28,7 @@ class ToolRenderingTestCase: XCTestCase {
         "jwt": Sample(
             line: ["your-256-bit-secret"],
             text: ["eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIiwibmFtZSI6IkpvaG4gRG9lIiwiaWF0IjoxNTE2MjM5MDIyfQ.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c"],
-            expected: "\"name\" : \"John Doe\""
+            expected: "\"name\": \"John Doe\""
         ),
         "regextester": Sample(line: [#"(\d+)-(\d+)"#], text: ["tel 10-86 and 20-88"], expected: "20-88"),
         "urlencode": Sample(text: ["a b"], expected: "a%20b"),
@@ -65,7 +65,7 @@ class ToolRenderingTestCase: XCTestCase {
         "stringinspect": Sample(text: ["abc"], expected: "YWJj"),
         "textdiff": Sample(text: ["a\nb\n", "a\nc\n"], expected: "a\nb\nc\n"),
         "colortools": Sample(line: ["#ff0000"], expected: "rgb(255, 0, 0)"),
-        "cronparser": Sample(line: ["0 9 * * 1-5"], expected: "MON, TUE, WED, THU, FRI"),
+        "cronparser": Sample(line: ["0 9 * * 1-5"], expected: "周一、周二、周三、周四、周五"),
         "markdownpreview": Sample(text: ["# Hi"], expected: "预览"),
         "htmlpreview": Sample(text: ["<h1>Hi</h1>"], expected: "预览"),
         "qrcode": Sample(text: ["https://example.com"], expected: "512 × 512"),

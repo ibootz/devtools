@@ -235,7 +235,9 @@ enum CertDecoderLogic {
         guard let data = SecCertificateCopySerialNumberData(certificate, &error) else { return nil }
         let bytes = data as Data
         guard !bytes.isEmpty else { return nil }
-        return bytes.map { String(format: "%02X", UInt32($0)) }.joined()
+        // DER 用开头的 00 表示正数，不属于序列号本身；写法与 openssl 一致
+        let significant = bytes.dropFirst(min(bytes.prefix { $0 == 0 }.count, bytes.count - 1))
+        return significant.map { String(format: "%02X", UInt32($0)) }.joined()
     }
 
     // MARK: - 各字段格式化

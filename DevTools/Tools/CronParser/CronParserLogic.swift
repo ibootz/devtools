@@ -44,6 +44,17 @@ struct CronExpression: Equatable {
     /// 日与周是否同时受限（此时按 OR 语义匹配，否则按 AND 语义）。
     var usesDayOrSemantics: Bool { dayOfMonthRestricted && dayOfWeekRestricted }
 
+    /// 「日」与「周」两个字段如何共同决定哪天执行。
+    var dayRule: String {
+        if usesDayOrSemantics { return "满足任一即执行" }
+        switch (dayOfMonth.count == 31, dayOfWeek.count == 7) {
+        case (true, true): return "每天都执行"
+        case (false, true): return "只看日"
+        case (true, false): return "只看周"
+        case (false, false): return "同时满足才执行"
+        }
+    }
+
     /// 判断给定时间是否命中该表达式。
     func matches(date: Date, calendar: Calendar = Calendar.current) -> Bool {
         let components = calendar.dateComponents([.month, .day, .weekday, .hour, .minute], from: date)
@@ -254,16 +265,15 @@ enum CronParserLogic {
         try parse(expression).nextOccurrences(from: start, count: count, calendar: calendar)
     }
 
-    /// 把月份数字转为 JAN-DEC 名称（供界面展示）。
+    /// 月份数字对应的中文名称（供界面展示）。
     static func monthName(for month: Int) -> String {
-        guard month >= 1, month <= 12 else { return "\(month)" }
-        return monthNames[month - 1]
+        (1...12).contains(month) ? "\(month) 月" : "\(month)"
     }
 
-    /// 把 Cron 星期数字（0 = 周日）转为 SUN-SAT 名称（供界面展示）。
+    /// Cron 星期数字（0 = 周日）对应的中文名称（供界面展示）。
     static func weekdayName(for weekday: Int) -> String {
         guard weekday >= 0, weekday <= 6 else { return "\(weekday)" }
-        return weekdayNames[weekday]
+        return ["周日", "周一", "周二", "周三", "周四", "周五", "周六"][weekday]
     }
 
     // MARK: - 字段解析

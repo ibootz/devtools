@@ -36,10 +36,10 @@ final class JWTTests: XCTestCase {
         let decoded = try JWTLogic.decode(ioToken, now: Date(timeIntervalSince1970: 1_700_000_000))
         XCTAssertEqual(decoded.algorithm, "HS256")
         XCTAssertEqual(decoded.type, "JWT")
-        XCTAssertTrue(decoded.headerJSON.contains("\"alg\" : \"HS256\""))
-        XCTAssertTrue(decoded.headerJSON.contains("\"typ\" : \"JWT\""))
-        XCTAssertTrue(decoded.payloadJSON.contains("\"sub\" : \"1234567890\""))
-        XCTAssertTrue(decoded.payloadJSON.contains("\"name\" : \"John Doe\""))
+        XCTAssertTrue(decoded.headerJSON.contains("\"alg\": \"HS256\""))
+        XCTAssertTrue(decoded.headerJSON.contains("\"typ\": \"JWT\""))
+        XCTAssertTrue(decoded.payloadJSON.contains("\"sub\": \"1234567890\""))
+        XCTAssertTrue(decoded.payloadJSON.contains("\"name\": \"John Doe\""))
         XCTAssertEqual(decoded.signature, "SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c")
         XCTAssertEqual(decoded.signingInput, "\(ioHeaderSegment).\(ioPayloadSegment)")
         XCTAssertEqual(decoded.claims.iat, Date(timeIntervalSince1970: 1_516_239_022))
@@ -198,16 +198,17 @@ final class JWTTests: XCTestCase {
         let forged = "\(header256).\(payloadSegment).\(signature384)"
         XCTAssertEqual(try JWTLogic.verifyHMAC(forged, secret: "top-secret", now: now).outcome, .invalidSignature)
 
-        // 算法名大小写不敏感，结果规范化为大写
+        // RFC 7515：算法名区分大小写
         let lowerHeaderToken = try makeToken(
             header: "{\"alg\":\"hs256\"}",
             payload: payload,
             algorithm: "HS256",
             secret: "top-secret"
         )
-        let normalized = try JWTLogic.verifyHMAC(lowerHeaderToken, secret: "top-secret", now: now)
-        XCTAssertEqual(normalized.outcome, .valid)
-        XCTAssertEqual(normalized.algorithm, "HS256")
+        XCTAssertEqual(
+            try JWTLogic.verifyHMAC(lowerHeaderToken, secret: "top-secret", now: now).outcome,
+            .unsupportedAlgorithm("hs256")
+        )
 
         XCTAssertThrowsError(try JWTLogic.hmacSignature(signingInput: "a.b", secret: "s", algorithm: "MD5")) { error in
             XCTAssertEqual(error as? JWTError, .unsupportedAlgorithm("MD5"))
@@ -381,11 +382,11 @@ final class JWTTests: XCTestCase {
         XCTAssertEqual(try status(token, secret: "s", at: 1_800_000_000), .problem(message: "签名有效，但令牌已过期"))
         XCTAssertEqual(try status(token, secret: "s", at: 1_700_000_000), .problem(message: "签名有效，但令牌尚未生效 (nbf)"))
 
-        // 没有密钥时，HMAC 算法提示输入密钥，优先于其他结果；alg 大小写不敏感
+        // 没有密钥时，HMAC 算法提示输入密钥，优先于其他结果；alg 区分大小写
         XCTAssertEqual(try status(token, secret: ""), .needsSecret)
         XCTAssertEqual(try status(token, secret: "", at: 1_800_000_000), .needsSecret)
         let lowercased = try makeToken(header: "{\"alg\":\"hs512\"}", payload: "{}")
-        XCTAssertEqual(try status(lowercased, secret: ""), .needsSecret)
+        XCTAssertEqual(try status(lowercased, secret: ""), .problem(message: "不支持的 HMAC 算法：hs512"))
         XCTAssertEqual(JWTVerificationStatus.needsSecret.message, "输入 HMAC 密钥以校验签名")
 
         // 非 HMAC 算法与密钥无关，没有密钥也直接给出问题
@@ -418,8 +419,8 @@ final class JWTTests: XCTestCase {
         }
     }
 
-    func testPayloadDecimalsAreShownAsWritten() throws {
-        let payload = "{\"a\":3.14,\"b\":[1.1,{\"c\":99.99}],\"d\":-0.1,\"e\":1234567890.123,\"f\":0.30000000000000004,\"g\":12345678901234567890,\"h\":true,\"i\":null}"
+    func testPayloadKeepsKeyOrderAndNumbersAsWritten() throws {
+        let payload = "{\"z\":1.0,\"a\":3.14,\"b\":[1.1,{\"c\":99.99}],\"d\":-0.1,\"e\":1234567890.123,\"f\":0.30000000000000004,\"g\":12345678901234567890,\"h\":true,\"i\":null}"
         let decoded = try JWTLogic.decode(makeToken(header: "{\"alg\":\"none\"}", payload: payload))
         let compact = decoded.payloadJSON.filter { !$0.isWhitespace }
         XCTAssertEqual(compact, payload)

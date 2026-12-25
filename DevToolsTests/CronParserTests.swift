@@ -372,12 +372,21 @@ final class CronParserTests: XCTestCase {
         XCTAssertTrue(impossible29.isEmpty)
     }
 
+    func testDayRuleDescribesHowFieldsCombine() throws {
+        for (expression, rule) in [
+            ("0 0 * * *", "每天都执行"), ("0 0 13 * *", "只看日"), ("0 9 * * 1-5", "只看周"),
+            ("0 0 13 * 5", "满足任一即执行"), ("0 0 */2 * 5", "同时满足才执行"),
+        ] {
+            XCTAssertEqual(try CronParserLogic.parse(expression).dayRule, rule, expression)
+        }
+    }
+
     func testNameHelpersAndToolMetadata() {
-        XCTAssertEqual(CronParserLogic.monthName(for: 1), "JAN")
-        XCTAssertEqual(CronParserLogic.monthName(for: 12), "DEC")
+        XCTAssertEqual(CronParserLogic.monthName(for: 1), "1 月")
+        XCTAssertEqual(CronParserLogic.monthName(for: 12), "12 月")
         XCTAssertEqual(CronParserLogic.monthName(for: 13), "13")
-        XCTAssertEqual(CronParserLogic.weekdayName(for: 0), "SUN")
-        XCTAssertEqual(CronParserLogic.weekdayName(for: 6), "SAT")
+        XCTAssertEqual(CronParserLogic.weekdayName(for: 0), "周日")
+        XCTAssertEqual(CronParserLogic.weekdayName(for: 6), "周六")
         XCTAssertEqual(CronParserLogic.weekdayName(for: 7), "7")
         XCTAssertEqual(CronParserLogic.monthNames.count, 12)
         XCTAssertEqual(CronParserLogic.weekdayNames.count, 7)

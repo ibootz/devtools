@@ -116,7 +116,7 @@ final class UnixTimeModel {
         guard let date = UnixTimeParser.parse(input: trimmed, format: format) else {
             parsedDate = nil
             result = nil
-            errorMessage = "Invalid input"
+            errorMessage = format.errorMessage
             return
         }
         parsedDate = date

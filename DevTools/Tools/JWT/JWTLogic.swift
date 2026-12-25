@@ -1,5 +1,4 @@
 import Foundation
-import CoreFoundation
 import CryptoKit
 
 /// JWT 解码与校验错误。
@@ -97,7 +96,7 @@ struct JWTVerificationResult: Equatable {
 
     /// 综合密钥、签名与时间声明得出的展示状态。`secret` 为验签时使用的密钥。
     func status(secret: String) -> JWTVerificationStatus {
-        if secret.isEmpty && (algorithm?.uppercased().hasPrefix("HS") ?? false) {
+        if secret.isEmpty && JWTLogic.hmacAlgorithms.contains(algorithm ?? "") {
             return .needsSecret
         }
         if isValid && !decoded.claims.isExpired && !decoded.claims.isNotYetValid {
@@ -127,7 +126,7 @@ enum JWTVerificationStatus: Equatable {
 /// 纯函数：JWT 解码、时间声明解析与 HMAC 验签。
 enum JWTLogic {
 
-    /// 支持的 HMAC 算法（规范写法）。
+    /// 支持的 HMAC 算法；RFC 7515 规定 alg 区分大小写。
     static let hmacAlgorithms = ["HS256", "HS384", "HS512"]
 
     // MARK: - Base64URL
@@ -174,22 +173,12 @@ enum JWTLogic {
             throw JWTError.invalidBase64URL("Payload")
         }
 
-        let headerObject = try parseJSONObject(headerData, part: "Header")
-        let payloadObject = try parseJSONObject(payloadData, part: "Payload")
+        let header = try parseJSONObject(headerData, part: "Header")
+        let payload = try parseJSONObject(payloadData, part: "Payload")
 
-        guard let headerJSON = prettyJSON(headerObject) else {
-            throw JWTError.invalidJSON("Header")
-        }
-        guard let payloadJSON = prettyJSON(payloadObject) else {
-            throw JWTError.invalidJSON("Payload")
-        }
-
-        let algorithm = headerObject["alg"] as? String
-        let type = headerObject["typ"] as? String
-
-        let exp = numericDate(payloadObject["exp"])
-        let iat = numericDate(payloadObject["iat"])
-        let nbf = numericDate(payloadObject["nbf"])
+        let exp = numericDate(payload["exp"])
+        let iat = numericDate(payload["iat"])
+        let nbf = numericDate(payload["nbf"])
         let claims = JWTClaims(
             exp: exp,
             iat: iat,
@@ -202,11 +191,11 @@ enum JWTLogic {
         )
 
         return JWTDecoded(
-            headerJSON: headerJSON,
-            payloadJSON: payloadJSON,
+            headerJSON: header.text,
+            payloadJSON: payload.text,
             signature: parts[2],
-            algorithm: algorithm,
-            type: type,
+            algorithm: header.string("alg"),
+            type: header.string("typ"),
             claims: claims,
             signingInput: "\(parts[0]).\(parts[1])"
         )
@@ -225,7 +214,7 @@ enum JWTLogic {
         if algorithm.lowercased() == "none" {
             return JWTVerificationResult(algorithm: algorithm, outcome: .unsigned, decoded: decoded)
         }
-        guard let canonical = canonicalHMACAlgorithm(algorithm) else {
+        guard hmacAlgorithms.contains(algorithm) else {
             return JWTVerificationResult(
                 algorithm: algorithm,
                 outcome: .unsupportedAlgorithm(algorithm),
@@ -233,13 +222,13 @@ enum JWTLogic {
             )
         }
         guard let signatureData = base64URLDecode(decoded.signature), !signatureData.isEmpty else {
-            return JWTVerificationResult(algorithm: canonical, outcome: .invalidSignature, decoded: decoded)
+            return JWTVerificationResult(algorithm: algorithm, outcome: .invalidSignature, decoded: decoded)
         }
 
         let key = SymmetricKey(data: Data(secret.utf8))
         let message = Data(decoded.signingInput.utf8)
         let isValid: Bool
-        switch canonical {
+        switch algorithm {
         case "HS256":
             isValid = HMAC<SHA256>.isValidAuthenticationCode(signatureData, authenticating: message, using: key)
         case "HS384":
@@ -248,7 +237,7 @@ enum JWTLogic {
             isValid = HMAC<SHA512>.isValidAuthenticationCode(signatureData, authenticating: message, using: key)
         }
         return JWTVerificationResult(
-            algorithm: canonical,
+            algorithm: algorithm,
             outcome: isValid ? .valid : .invalidSignature,
             decoded: decoded
         )
@@ -256,13 +245,13 @@ enum JWTLogic {
 
     /// 计算 HMAC 签名并返回 Base64URL 字符串（供测试与签名演示使用）。
     static func hmacSignature(signingInput: String, secret: String, algorithm: String) throws -> String {
-        guard let canonical = canonicalHMACAlgorithm(algorithm) else {
+        guard hmacAlgorithms.contains(algorithm) else {
             throw JWTError.unsupportedAlgorithm(algorithm)
         }
         let key = SymmetricKey(data: Data(secret.utf8))
         let message = Data(signingInput.utf8)
         let code: Data
-        switch canonical {
+        switch algorithm {
         case "HS256":
             code = Data(HMAC<SHA256>.authenticationCode(for: message, using: key))
         case "HS384":
@@ -298,57 +287,36 @@ enum JWTLogic {
         return text
     }
 
-    private static func canonicalHMACAlgorithm(_ algorithm: String) -> String? {
-        hmacAlgorithms.first { $0.caseInsensitiveCompare(algorithm) == .orderedSame }
-    }
+    /// 解码后的一段 JSON 对象；文本保留原有键序与数字写法。
+    private struct JSONPart {
+        let text: String
+        private let members: [String: JSONValue]
 
-    private static func parseJSONObject(_ data: Data, part: String) throws -> [String: Any] {
-        let object: Any
-        do {
-            object = try JSONSerialization.jsonObject(with: data, options: [])
-        } catch {
-            throw JWTError.invalidJSON(part)
+        init(_ value: JSONValue, members: [JSONMember]) {
+            text = JSONDocument.serialize(value)
+            self.members = Dictionary(members.map { ($0.key, $0.value) }, uniquingKeysWith: { $1 })
         }
-        guard let dictionary = object as? [String: Any] else {
-            throw JWTError.invalidJSON(part)
-        }
-        return dictionary
-    }
 
-    private static func prettyJSON(_ object: [String: Any]) -> String? {
-        guard JSONSerialization.isValidJSONObject(object),
-              let data = try? JSONSerialization.data(
-                withJSONObject: shortestDecimals(object),
-                options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
-              ) else {
+        subscript(key: String) -> JSONValue? { members[key] }
+
+        func string(_ key: String) -> String? {
+            if case .string(let value)? = members[key] { return value }
             return nil
         }
-        return String(data: data, encoding: .utf8)
     }
 
-    /// JSONSerialization 把 3.14 写成 3.1400000000000001；换成能还原同一数值的最短十进制再输出。
-    private static func shortestDecimals(_ value: Any) -> Any {
-        if let dictionary = value as? [String: Any] {
-            return dictionary.mapValues(shortestDecimals)
+    private static func parseJSONObject(_ data: Data, part: String) throws -> JSONPart {
+        guard let text = String(strictUTF8: data),
+              let value = try? JSONDocument.parse(text, duplicateKeys: .lastWins),
+              case .object(let members) = value else {
+            throw JWTError.invalidJSON(part)
         }
-        if let array = value as? [Any] {
-            return array.map(shortestDecimals)
-        }
-        guard let number = value as? NSNumber, !(number is NSDecimalNumber), CFNumberIsFloatType(number) else {
-            return value
-        }
-        let double = number.doubleValue
-        guard double != double.rounded() else { return value }
-        let decimal = NSDecimalNumber(string: "\(double)", locale: Locale(identifier: "en_US_POSIX"))
-        return Double(decimal.stringValue) == double ? decimal : value
+        return JSONPart(value, members: members)
     }
 
-    /// JWT NumericDate：JSON 数字（秒，可含小数）；布尔值不算数字。
-    private static func numericDate(_ value: Any?) -> Date? {
-        guard let number = value as? NSNumber else { return nil }
-        if CFGetTypeID(number) == CFBooleanGetTypeID() { return nil }
-        let seconds = number.doubleValue
-        guard seconds.isFinite else { return nil }
+    /// JWT NumericDate：JSON 数字（秒，可含小数）。
+    private static func numericDate(_ value: JSONValue?) -> Date? {
+        guard case .number(let text)? = value, let seconds = Double(text), seconds.isFinite else { return nil }
         return Date(timeIntervalSince1970: seconds)
     }
 }
