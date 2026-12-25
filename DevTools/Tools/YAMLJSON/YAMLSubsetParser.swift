@@ -211,7 +211,7 @@ extension YAMLToJSONLogic {
         // MARK: 块映射
 
         mutating func parseMapping(indent: Int, firstEntry: (content: String, line: Int)? = nil) throws -> JSONValue {
-            var entries: [JSONEntry] = []
+            var entries: [JSONMember] = []
             var pending: (content: String, line: Int)? = firstEntry
             while true {
                 let content: String
@@ -242,7 +242,7 @@ extension YAMLToJSONLogic {
                     throw error("期望键值对（缺少 ':'）", line: lineNumber, column: indent + 1)
                 }
                 let value = try parseMappingValue(split.value, mapIndent: indent, line: lineNumber)
-                entries.append(JSONEntry(key: split.key, value: value))
+                entries.append(JSONMember(key: split.key, value: value))
             }
             return .object(entries)
         }
@@ -687,7 +687,7 @@ extension YAMLToJSONLogic {
 
         mutating func parseObject() throws -> JSONValue {
             index += 1 // {
-            var entries: [JSONEntry] = []
+            var entries: [JSONMember] = []
             skipSpaces()
             if current == "}" {
                 index += 1
@@ -727,7 +727,7 @@ extension YAMLToJSONLogic {
                 } else {
                     value = try parseValue()
                 }
-                entries.append(JSONEntry(key: key, value: value))
+                entries.append(JSONMember(key: key, value: value))
                 skipSpaces()
                 guard let separator = current else {
                     throw error("流式映射未闭合：期望 '}'")

@@ -41,10 +41,10 @@ enum PHPUnserializerLogic {
 
     static func convert(_ input: String, options: Options = Options()) throws -> String {
         let value = try parse(input, includeClassName: options.includeClassName)
-        return OrderedJSONWriter.serialize(value, pretty: options.prettyPrinted)
+        return JSONDocument.serialize(value, indent: options.prettyPrinted ? "  " : nil)
     }
 
-    static func parse(_ input: String, includeClassName: Bool = false) throws -> OrderedJSONValue {
+    static func parse(_ input: String, includeClassName: Bool = false) throws -> JSONValue {
         guard !input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             throw ParseError.emptyInput
         }
@@ -111,7 +111,7 @@ private struct PHPUnserializerReader {
 
     // MARK: 值
 
-    mutating func parseValue() throws -> OrderedJSONValue {
+    mutating func parseValue() throws -> JSONValue {
         let start = position
         guard let tag = peek() else {
             throw PHPUnserializerLogic.ParseError.syntaxError("意外的输入结束", offset: position)
@@ -172,7 +172,7 @@ private struct PHPUnserializerReader {
             try expect(0x3A, "':'")
             let count = try readLength(what: "数组元素个数")
             try expect(0x7B, "'{'")
-            var entries: [(key: PHPUnserializerKey, value: OrderedJSONValue)] = []
+            var entries: [(key: PHPUnserializerKey, value: JSONValue)] = []
             for _ in 0..<count {
                 let key = try parseKey(normalizeNumericStrings: true)
                 let value = try parseValue()
@@ -195,9 +195,9 @@ private struct PHPUnserializerReader {
             try expect(0x3A, "':'")
             let count = try readLength(what: "属性个数")
             try expect(0x7B, "'{'")
-            var members: [OrderedJSONMember] = []
+            var members: [JSONMember] = []
             if includeClassName {
-                members.append(OrderedJSONMember(key: "__class", value: .string(className)))
+                members.append(JSONMember(key: "__class", value: .string(className)))
             }
             for _ in 0..<count {
                 let key = try parseKey(normalizeNumericStrings: false)
@@ -210,7 +210,7 @@ private struct PHPUnserializerReader {
                 if let existing = members.firstIndex(where: { $0.key == keyString }) {
                     members[existing].value = value
                 } else {
-                    members.append(OrderedJSONMember(key: keyString, value: value))
+                    members.append(JSONMember(key: keyString, value: value))
                 }
             }
             try expect(0x7D, "'}'")
@@ -311,7 +311,7 @@ private struct PHPUnserializerReader {
 
     // MARK: 数组/对象收敛
 
-    func resolveArray(_ entries: [(key: PHPUnserializerKey, value: OrderedJSONValue)]) -> OrderedJSONValue {
+    func resolveArray(_ entries: [(key: PHPUnserializerKey, value: JSONValue)]) -> JSONValue {
         var isList = true
         for (offset, entry) in entries.enumerated() {
             guard case .int(let key) = entry.key, key == Int64(offset) else {
@@ -322,7 +322,7 @@ private struct PHPUnserializerReader {
         if isList {
             return .array(entries.map { $0.value })
         }
-        var members: [OrderedJSONMember] = []
+        var members: [JSONMember] = []
         for entry in entries {
             let keyString: String
             switch entry.key {
@@ -332,7 +332,7 @@ private struct PHPUnserializerReader {
             if let existing = members.firstIndex(where: { $0.key == keyString }) {
                 members[existing].value = entry.value
             } else {
-                members.append(OrderedJSONMember(key: keyString, value: entry.value))
+                members.append(JSONMember(key: keyString, value: entry.value))
             }
         }
         return .object(members)

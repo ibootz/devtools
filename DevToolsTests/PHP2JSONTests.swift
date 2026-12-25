@@ -116,6 +116,21 @@ final class PHP2JSONTests: XCTestCase {
         )
     }
 
+    func testFloatKeysOutsideInt64RangeThrow() throws {
+        let compact = PHP2JSONLogic.Options(prettyPrinted: false)
+        for (input, raw) in [("[1e30 => 1]", "1e+30"), ("[-1e30 => 1]", "-1e+30"), ("[9223372036854775808 => 1]", "9.223372036854776e+18")] {
+            XCTAssertThrowsError(try PHP2JSONLogic.convert(input), input) { error in
+                guard case .invalidSyntax(let message, _)? = error as? PHP2JSONLogic.ParseError else {
+                    return XCTFail("错误类型不符：\(error)")
+                }
+                XCTAssertEqual(message, "无效的数组键 '\(raw)'")
+            }
+        }
+        // 范围内的浮点键按 PHP 规则向零截断
+        XCTAssertEqual(try PHP2JSONLogic.convert("[1.9 => 'a', -1.9 => 'b']", options: compact), #"{"1":"a","-1":"b"}"#)
+        XCTAssertEqual(try PHP2JSONLogic.convert("[-9223372036854775808.0 => 1]", options: compact), #"{"-9223372036854775808":1}"#)
+    }
+
     func testParseStructureAndErrors() throws {
         let value = try PHP2JSONLogic.parse("[1, 'a', ['k' => true]]")
         XCTAssertEqual(
@@ -123,7 +138,7 @@ final class PHP2JSONTests: XCTestCase {
             .array([
                 .number("1"),
                 .string("a"),
-                .object([OrderedJSONMember(key: "k", value: .bool(true))]),
+                .object([JSONMember(key: "k", value: .bool(true))]),
             ])
         )
 

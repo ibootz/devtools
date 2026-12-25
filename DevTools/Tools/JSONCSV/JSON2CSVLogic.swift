@@ -34,7 +34,7 @@ enum JSON2CSVLogic {
 
     static func convert(_ json: String, options: Options = Options()) throws -> String {
         let delimiter = try validatedDelimiter(options.delimiter)
-        let value = try OrderedJSONParser.parse(json)
+        let value = try JSONDocument.parse(json, duplicateKeys: .lastWins)
         let table = try makeTable(from: value)
         var lines: [String] = []
         if options.includeHeader, !table.headers.isEmpty {
@@ -51,7 +51,7 @@ enum JSON2CSVLogic {
     }
 
     /// 把 JSON 值拆成表头与字符串单元格矩阵。
-    static func makeTable(from value: OrderedJSONValue) throws -> (headers: [String], rows: [[String]]) {
+    static func makeTable(from value: JSONValue) throws -> (headers: [String], rows: [[String]]) {
         switch value {
         case .object(let members):
             let headers = members.map { $0.key }
@@ -106,14 +106,14 @@ enum JSON2CSVLogic {
         return character
     }
 
-    static func cellString(_ value: OrderedJSONValue) -> String {
+    static func cellString(_ value: JSONValue) -> String {
         switch value {
         case .null: return ""
         case .bool(let flag): return flag ? "true" : "false"
         case .number(let raw): return raw
         case .string(let text): return text
         case .array, .object:
-            return OrderedJSONWriter.serialize(value, pretty: false)
+            return JSONDocument.serialize(value, indent: nil)
         }
     }
 
@@ -130,11 +130,11 @@ enum JSON2CSVLogic {
         return "\"" + field.replacingOccurrences(of: "\"", with: "\"\"") + "\""
     }
 
-    private static func objectValues(_ value: OrderedJSONValue, headers: [String]) -> [String] {
+    private static func objectValues(_ value: JSONValue, headers: [String]) -> [String] {
         guard case .object(let members) = value else {
             return headers.map { _ in "" }
         }
-        var map: [String: OrderedJSONValue] = [:]
+        var map: [String: JSONValue] = [:]
         for member in members {
             map[member.key] = member.value
         }

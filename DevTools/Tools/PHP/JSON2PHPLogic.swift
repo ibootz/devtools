@@ -20,12 +20,12 @@ enum JSON2PHPLogic {
     }
 
     static func convert(_ json: String, options: Options = Options()) throws -> String {
-        let value = try OrderedJSONParser.parse(json)
+        let value = try JSONDocument.parse(json, duplicateKeys: .lastWins)
         return literal(for: value, options: options, level: 0)
     }
 
     /// 生成单个 JSON 值对应的 PHP 字面量；level 为当前缩进层级。
-    static func literal(for value: OrderedJSONValue, options: Options = Options(), level: Int = 0) -> String {
+    static func literal(for value: JSONValue, options: Options = Options(), level: Int = 0) -> String {
         switch value {
         case .null:
             return "null"

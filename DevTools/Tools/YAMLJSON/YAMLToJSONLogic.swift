@@ -12,9 +12,6 @@ import Foundation
 /// 不支持锚点/别名、标签、多文档与多行纯量；遇到超出子集的输入会返回带行列号的错误。
 enum YAMLToJSONLogic {
 
-    typealias JSONValue = JSONFormatterLogic.Value
-    typealias JSONEntry = JSONFormatterLogic.Entry
-
     struct ParseError: LocalizedError, Equatable {
         let message: String
         let line: Int
@@ -33,14 +30,6 @@ enum YAMLToJSONLogic {
 
     /// 将 YAML 字符串转换为带缩进的 JSON 字符串。
     static func convert(_ yaml: String, indentation: JSONFormatterLogic.IndentStyle = .twoSpaces) throws -> String {
-        let value = try parseYAML(yaml)
-        var options = JSONFormatterLogic.Options()
-        options.indentStyle = indentation
-        return JSONFormatterLogic.serialize(value, options: options)
-    }
-
-    /// 若字符串会被 YAML 解析为数字，则返回规范化后的合法 JSON 数字字面量；否则返回 nil。
-    static func normalizedNumberIfAny(_ text: String) -> String? {
-        YAMLJSONSupport.normalizeNumber(text)
+        JSONDocument.serialize(try parseYAML(yaml), indent: indentation.unit)
     }
 }

@@ -294,9 +294,18 @@ final class CurlToCodeTests: XCTestCase {
         assertParseError("curl ftp://example.com/file", equals: .invalidURL("ftp://example.com/file"))
     }
 
+    func testControlCharacterEscapesPerLanguage() throws {
+        let command = "curl https://example.com -d 'a\u{01}b'"
+        XCTAssertTrue(try CurlToCodeLogic.convert(command, to: .swift).contains(#"Data("a\u{0001}b".utf8)"#))
+        for language in [CurlTargetLanguage.python, .javascript, .go] {
+            XCTAssertTrue(try CurlToCodeLogic.convert(command, to: language).contains(#""a\u0001b""#), "\(language)")
+        }
+    }
+
     func testDoubleQuotedLiteralEscapes() {
         XCTAssertEqual(CurlToCodeLogic.doubleQuotedLiteral("a\"b\\c\nd\te"), #""a\"b\\c\nd\te""#)
         XCTAssertEqual(CurlToCodeLogic.doubleQuotedLiteral("\u{01}"), #""\u0001""#)
+        XCTAssertEqual(CurlToCodeLogic.swiftLiteral("a\"b\\c\nd\te\u{01}"), #""a\"b\\c\nd\te\u{0001}""#)
     }
 
     private func assertParseError(_ input: String, equals expected: CurlParseError, file: StaticString = #filePath, line: UInt = #line) {

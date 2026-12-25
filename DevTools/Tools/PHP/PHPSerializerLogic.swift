@@ -32,11 +32,11 @@ enum PHPSerializerLogic {
     }
 
     static func serialize(_ json: String, options: Options = Options()) throws -> String {
-        let value = try OrderedJSONParser.parse(json)
+        let value = try JSONDocument.parse(json, duplicateKeys: .lastWins)
         return try serialize(value, options: options)
     }
 
-    static func serialize(_ value: OrderedJSONValue, options: Options = Options()) throws -> String {
+    static func serialize(_ value: JSONValue, options: Options = Options()) throws -> String {
         switch value {
         case .null:
             return "N;"

@@ -35,10 +35,10 @@ enum PHP2JSONLogic {
 
     static func convert(_ input: String, options: Options = Options()) throws -> String {
         let value = try parse(input)
-        return OrderedJSONWriter.serialize(value, pretty: options.prettyPrinted)
+        return JSONDocument.serialize(value, indent: options.prettyPrinted ? "  " : nil)
     }
 
-    static func parse(_ input: String) throws -> OrderedJSONValue {
+    static func parse(_ input: String) throws -> JSONValue {
         var parser = PHP2JSONParser(text: input)
         return try parser.parseDocument()
     }
@@ -60,7 +60,7 @@ private struct PHP2JSONParser {
         scalars = Array(text.unicodeScalars)
     }
 
-    mutating func parseDocument() throws -> OrderedJSONValue {
+    mutating func parseDocument() throws -> JSONValue {
         try skipWhitespaceAndComments()
         guard !isAtEnd else { throw PHP2JSONLogic.ParseError.emptyInput }
 
@@ -182,7 +182,7 @@ private struct PHP2JSONParser {
 
     // MARK: 值
 
-    private mutating func parseValue() throws -> OrderedJSONValue {
+    private mutating func parseValue() throws -> JSONValue {
         try skipWhitespaceAndComments()
         guard let c = current() else {
             throw PHP2JSONLogic.ParseError.invalidSyntax("意外的输入结束", offset: index)
@@ -206,7 +206,7 @@ private struct PHP2JSONParser {
         }
     }
 
-    private mutating func parseIdentifierValue() throws -> OrderedJSONValue {
+    private mutating func parseIdentifierValue() throws -> JSONValue {
         let start = index
         var identifier = ""
         while index < scalars.count && isIdentifierPart(scalars[index]) {
@@ -231,11 +231,11 @@ private struct PHP2JSONParser {
         }
     }
 
-    private mutating func parseArray(short: Bool) throws -> OrderedJSONValue {
+    private mutating func parseArray(short: Bool) throws -> JSONValue {
         let closing: Unicode.Scalar = short ? "]" : ")"
         index += 1 // 消费 '[' 或 '('
 
-        var entries: [(key: PHP2JSONKey, value: OrderedJSONValue)] = []
+        var entries: [(key: PHP2JSONKey, value: JSONValue)] = []
         var maxIntKey: Int64? = nil
 
         try skipWhitespaceAndComments()
@@ -248,7 +248,7 @@ private struct PHP2JSONParser {
             let first = try parseValue()
             try skipWhitespaceAndComments()
             let key: PHP2JSONKey
-            let value: OrderedJSONValue
+            let value: JSONValue
             if index + 1 < scalars.count && scalars[index] == "=" && scalars[index + 1] == ">" {
                 index += 2
                 key = try normalizeKey(first)
@@ -297,12 +297,13 @@ private struct PHP2JSONParser {
         return resolveArray(entries)
     }
 
-    private func normalizeKey(_ value: OrderedJSONValue) throws -> PHP2JSONKey {
+    private func normalizeKey(_ value: JSONValue) throws -> PHP2JSONKey {
         switch value {
         case .number(let raw):
             if let intValue = Int64(raw) { return .int(intValue) }
-            if let doubleValue = Double(raw), doubleValue.isFinite {
-                return .int(Int64(doubleValue))
+            // PHP 把浮点键向零截断成整数；超出 Int64 范围时 exactly 返回 nil。
+            if let doubleValue = Double(raw), let intValue = Int64(exactly: doubleValue.rounded(.towardZero)) {
+                return .int(intValue)
             }
             throw PHP2JSONLogic.ParseError.invalidSyntax("无效的数组键 '\(raw)'", offset: index)
         case .string(let text):
@@ -324,7 +325,7 @@ private struct PHP2JSONParser {
         return .string(text)
     }
 
-    private func resolveArray(_ entries: [(key: PHP2JSONKey, value: OrderedJSONValue)]) -> OrderedJSONValue {
+    private func resolveArray(_ entries: [(key: PHP2JSONKey, value: JSONValue)]) -> JSONValue {
         var isList = true
         for (offset, entry) in entries.enumerated() {
             guard case .int(let key) = entry.key, key == Int64(offset) else {
@@ -335,7 +336,7 @@ private struct PHP2JSONParser {
         if isList {
             return .array(entries.map { $0.value })
         }
-        var members: [OrderedJSONMember] = []
+        var members: [JSONMember] = []
         for entry in entries {
             let keyString: String
             switch entry.key {
@@ -345,7 +346,7 @@ private struct PHP2JSONParser {
             if let existing = members.firstIndex(where: { $0.key == keyString }) {
                 members[existing].value = entry.value
             } else {
-                members.append(OrderedJSONMember(key: keyString, value: entry.value))
+                members.append(JSONMember(key: keyString, value: entry.value))
             }
         }
         return .object(members)
@@ -353,7 +354,7 @@ private struct PHP2JSONParser {
 
     // MARK: 数字
 
-    private mutating func parseNumber() throws -> OrderedJSONValue {
+    private mutating func parseNumber() throws -> JSONValue {
         let start = index
         var raw = ""
         if index < scalars.count && (scalars[index] == "-" || scalars[index] == "+") {
