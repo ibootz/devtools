@@ -4,11 +4,9 @@ import Foundation
 /// 发射器只输出合法 YAML：块风格、2 空格缩进；会按需给字符串加双引号，保证往返解析结果一致。
 enum JSONToYAMLLogic {
 
-    typealias JSONValue = JSONFormatterLogic.Value
-
     /// 解析 JSON 字符串并转换为 YAML 字符串。
     static func convert(_ json: String) throws -> String {
-        let value = try JSONFormatterLogic.parse(json)
+        let value = try JSONDocument.parse(json, duplicateKeys: .keepAll)
         return emit(value)
     }
 

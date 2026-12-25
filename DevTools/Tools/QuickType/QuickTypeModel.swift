@@ -1,246 +1,5 @@
 import Foundation
 
-// MARK: - JSON 值
-
-indirect enum QuickTypeJSONValue {
-    case null
-    case bool(Bool)
-    case int(Int)
-    case double(Double)
-    case string(String)
-    case array([QuickTypeJSONValue])
-    case object([QuickTypeJSONMember])
-}
-
-struct QuickTypeJSONMember {
-    let key: String
-    let value: QuickTypeJSONValue
-}
-
-// MARK: - JSON 解析
-
-struct QuickTypeJSONParser {
-    private let units: [UInt16]
-    private var index: Int = 0
-
-    init(_ text: String) {
-        self.units = Array(text.utf16)
-    }
-
-    mutating func parse() throws -> QuickTypeJSONValue {
-        skipWhitespace()
-        guard index < units.count else { throw invalid("输入为空") }
-        let value = try parseValue()
-        skipWhitespace()
-        guard index == units.count else { throw invalid("JSON 值之后存在多余内容") }
-        return value
-    }
-
-    private func invalid(_ detail: String) -> QuickTypeError {
-        .invalidJSON("\(detail)（位置 \(index)）")
-    }
-
-    private mutating func skipWhitespace() {
-        while index < units.count {
-            switch units[index] {
-            case 0x20, 0x09, 0x0A, 0x0D:
-                index += 1
-            default:
-                return
-            }
-        }
-    }
-
-    private mutating func parseValue() throws -> QuickTypeJSONValue {
-        skipWhitespace()
-        guard index < units.count else { throw invalid("意外的输入结尾") }
-        switch units[index] {
-        case 0x7B:
-            return try parseObject()
-        case 0x5B:
-            return try parseArray()
-        case 0x22:
-            return .string(try parseString())
-        case 0x74:
-            try expectLiteral("true")
-            return .bool(true)
-        case 0x66:
-            try expectLiteral("false")
-            return .bool(false)
-        case 0x6E:
-            try expectLiteral("null")
-            return .null
-        case 0x2D, 0x30...0x39:
-            return try parseNumber()
-        default:
-            throw invalid("意外的字符")
-        }
-    }
-
-    private mutating func expectLiteral(_ literal: String) throws {
-        let expected = Array(literal.utf16)
-        guard index + expected.count <= units.count else { throw invalid("非法字面量") }
-        for (offset, unit) in expected.enumerated() where units[index + offset] != unit {
-            throw invalid("非法字面量")
-        }
-        index += expected.count
-    }
-
-    private mutating func parseObject() throws -> QuickTypeJSONValue {
-        index += 1
-        skipWhitespace()
-        var members: [QuickTypeJSONMember] = []
-        if index < units.count, units[index] == 0x7D {
-            index += 1
-            return .object(members)
-        }
-        while true {
-            skipWhitespace()
-            guard index < units.count, units[index] == 0x22 else {
-                throw invalid("对象的键必须为字符串")
-            }
-            let key = try parseString()
-            skipWhitespace()
-            guard index < units.count, units[index] == 0x3A else {
-                throw invalid("缺少冒号")
-            }
-            index += 1
-            let value = try parseValue()
-            members.append(QuickTypeJSONMember(key: key, value: value))
-            skipWhitespace()
-            guard index < units.count else { throw invalid("对象未闭合") }
-            if units[index] == 0x2C {
-                index += 1
-                continue
-            }
-            if units[index] == 0x7D {
-                index += 1
-                break
-            }
-            throw invalid("对象中缺少逗号或右花括号")
-        }
-        return .object(members)
-    }
-
-    private mutating func parseArray() throws -> QuickTypeJSONValue {
-        index += 1
-        skipWhitespace()
-        var elements: [QuickTypeJSONValue] = []
-        if index < units.count, units[index] == 0x5D {
-            index += 1
-            return .array(elements)
-        }
-        while true {
-            elements.append(try parseValue())
-            skipWhitespace()
-            guard index < units.count else { throw invalid("数组未闭合") }
-            if units[index] == 0x2C {
-                index += 1
-                continue
-            }
-            if units[index] == 0x5D {
-                index += 1
-                break
-            }
-            throw invalid("数组中缺少逗号或右方括号")
-        }
-        return .array(elements)
-    }
-
-    private mutating func parseString() throws -> String {
-        index += 1
-        var buffer: [UInt16] = []
-        while index < units.count {
-            let unit = units[index]
-            if unit == 0x22 {
-                index += 1
-                return String(decoding: buffer, as: UTF16.self)
-            }
-            if unit == 0x5C {
-                index += 1
-                guard index < units.count else { throw invalid("字符串转义未完成") }
-                let escape = units[index]
-                index += 1
-                switch escape {
-                case 0x22: buffer.append(0x22)
-                case 0x5C: buffer.append(0x5C)
-                case 0x2F: buffer.append(0x2F)
-                case 0x62: buffer.append(0x08)
-                case 0x66: buffer.append(0x0C)
-                case 0x6E: buffer.append(0x0A)
-                case 0x72: buffer.append(0x0D)
-                case 0x74: buffer.append(0x09)
-                case 0x75:
-                    guard let code = parseHex4() else { throw invalid("非法的 \\u 转义") }
-                    buffer.append(UInt16(code))
-                default:
-                    throw invalid("非法的字符串转义")
-                }
-                continue
-            }
-            if unit < 0x20 { throw invalid("字符串中包含未转义的控制字符") }
-            buffer.append(unit)
-            index += 1
-        }
-        throw invalid("字符串未闭合")
-    }
-
-    private mutating func parseHex4() -> UInt32? {
-        var value: UInt32 = 0
-        for _ in 0..<4 {
-            guard index < units.count else { return nil }
-            let unit = units[index]
-            let digit: UInt32
-            switch unit {
-            case 0x30...0x39: digit = UInt32(unit - 0x30)
-            case 0x41...0x46: digit = UInt32(unit - 0x41 + 10)
-            case 0x61...0x66: digit = UInt32(unit - 0x61 + 10)
-            default: return nil
-            }
-            value = value * 16 + digit
-            index += 1
-        }
-        return value
-    }
-
-    private mutating func parseNumber() throws -> QuickTypeJSONValue {
-        let start = index
-        var isDouble = false
-        if index < units.count, units[index] == 0x2D { index += 1 }
-        guard index < units.count else { throw invalid("非法数字") }
-        if units[index] == 0x30 {
-            index += 1
-        } else if units[index] >= 0x31 && units[index] <= 0x39 {
-            while index < units.count, units[index] >= 0x30, units[index] <= 0x39 { index += 1 }
-        } else {
-            throw invalid("非法数字")
-        }
-        if index < units.count, units[index] == 0x2E {
-            isDouble = true
-            index += 1
-            guard index < units.count, units[index] >= 0x30, units[index] <= 0x39 else {
-                throw invalid("非法数字")
-            }
-            while index < units.count, units[index] >= 0x30, units[index] <= 0x39 { index += 1 }
-        }
-        if index < units.count, units[index] == 0x65 || units[index] == 0x45 {
-            isDouble = true
-            index += 1
-            if index < units.count, units[index] == 0x2B || units[index] == 0x2D { index += 1 }
-            guard index < units.count, units[index] >= 0x30, units[index] <= 0x39 else {
-                throw invalid("非法数字")
-            }
-            while index < units.count, units[index] >= 0x30, units[index] <= 0x39 { index += 1 }
-        }
-        let text = String(decoding: units[start..<index], as: UTF16.self)
-        if !isDouble, let intValue = Int(text) {
-            return .int(intValue)
-        }
-        guard let doubleValue = Double(text) else { throw invalid("非法数字") }
-        return .double(doubleValue)
-    }
-}
-
 // MARK: - 推断出的类型
 
 indirect enum QuickTypeInferredType: Equatable {
@@ -265,16 +24,14 @@ struct QuickTypeInferredField: Equatable {
 
 enum QuickTypeModel {
 
-    static func infer(_ value: QuickTypeJSONValue) -> QuickTypeInferredType {
+    static func infer(_ value: JSONValue) -> QuickTypeInferredType {
         switch value {
         case .null:
             return .null
         case .bool:
             return .bool
-        case .int:
-            return .int
-        case .double:
-            return .double
+        case .number(let text):
+            return numberType(text)
         case .string:
             return .string
         case .array(let elements):
@@ -295,6 +52,11 @@ enum QuickTypeModel {
             }
             return .object(fields)
         }
+    }
+
+    /// 带小数点或指数、以及超出 Int 范围的整数都按 double 处理。
+    private static func numberType(_ text: String) -> QuickTypeInferredType {
+        Int(text) == nil ? .double : .int
     }
 
     static func merge(_ a: QuickTypeInferredType, _ b: QuickTypeInferredType) -> QuickTypeInferredType {

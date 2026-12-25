@@ -419,12 +419,44 @@ final class QuickTypeTests: XCTestCase {
         assertInvalidRootName(#"{"a": 1}"#, rootName: "My-Root")
     }
 
+    func testLoneSurrogateEscapesAreRejected() {
+        assertInvalidJSON(#"{"a": "\ud83d"}"#)
+        assertInvalidJSON(#"{"a": "\ude00"}"#)
+        assertInvalidJSON(#"{"a": "\ud83dx"}"#)
+        assertInvalidJSON(#"{"a": "\ud83d\u0041"}"#)
+    }
+
+    func testErrorPositionCountsLeadingBlankLines() {
+        XCTAssertThrowsError(try QuickTypeLogic.convert("\n\n  {\"a\" 1}")) { error in
+            XCTAssertEqual(error.localizedDescription, "第 3 行第 8 列：期望 ':'")
+        }
+    }
+
+    func testIntegerLiteralsOverflowingIntBecomeDouble() throws {
+        let json = #"{"max": 9223372036854775807, "over": 9223372036854775808, "neg": -0, "exp": 1e2, "frac": 1.0}"#
+        XCTAssertEqual(try QuickTypeLogic.convert(json, language: .swift), """
+        import Foundation
+
+        struct Root: Codable {
+            let max: Int
+            let over: Double
+            let neg: Int
+            let exp: Double
+            let frac: Double
+        }
+        """)
+    }
+
+    func testDuplicateKeysMergeTypes() throws {
+        XCTAssertEqual(
+            try QuickTypeLogic.convert(#"{"a": 1, "b": true, "a": "x"}"#),
+            "export interface Root {\n    a: number | string;\n    b: boolean;\n}"
+        )
+    }
+
     private func assertInvalidJSON(_ input: String, file: StaticString = #filePath, line: UInt = #line) {
         XCTAssertThrowsError(try QuickTypeLogic.convert(input), file: file, line: line) { error in
-            guard let quickTypeError = error as? QuickTypeError, case .invalidJSON(_) = quickTypeError else {
-                XCTFail("期望 invalidJSON，实际 \(error)", file: file, line: line)
-                return
-            }
+            XCTAssertTrue(error is JSONParseError, "期望 JSONParseError，实际 \(error)", file: file, line: line)
         }
     }
 

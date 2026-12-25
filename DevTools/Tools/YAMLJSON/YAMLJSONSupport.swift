@@ -17,6 +17,7 @@ enum YAMLJSONSupport {
         }
     }
 
+    /// 解析 `digits` 位十六进制转义；高代理后紧跟低代理的 `\u` 转义时合并成一个码点。
     static func parseHexScalar(
         _ chars: [Character],
         at start: Int,
@@ -24,6 +25,28 @@ enum YAMLJSONSupport {
         line: Int,
         column: Int
     ) throws -> (scalar: Unicode.Scalar, next: Int) {
+        var (value, next) = try parseHex(chars, at: start, digits: digits, line: line, column: column)
+        if digits == 4, (0xD800...0xDBFF).contains(value),
+           next + 1 < chars.count, chars[next] == "\\", chars[next + 1] == "u" {
+            let low = try parseHex(chars, at: next + 2, digits: 4, line: line, column: column)
+            if (0xDC00...0xDFFF).contains(low.value) {
+                value = 0x10000 + ((value - 0xD800) << 10) + (low.value - 0xDC00)
+                next = low.next
+            }
+        }
+        guard let scalar = Unicode.Scalar(value) else {
+            throw YAMLToJSONLogic.ParseError(message: "无效的 Unicode 码点", line: line, column: max(1, column))
+        }
+        return (scalar, next)
+    }
+
+    private static func parseHex(
+        _ chars: [Character],
+        at start: Int,
+        digits: Int,
+        line: Int,
+        column: Int
+    ) throws -> (value: UInt32, next: Int) {
         var value: UInt32 = 0
         var i = start
         for _ in 0..<digits {
@@ -33,10 +56,7 @@ enum YAMLJSONSupport {
             value = value * 16 + digit
             i += 1
         }
-        guard let scalar = Unicode.Scalar(value) else {
-            throw YAMLToJSONLogic.ParseError(message: "无效的 Unicode 码点", line: line, column: max(1, column))
-        }
-        return (scalar, i)
+        return (value, i)
     }
 
     /// 解析从 `start` 开始的单引号或双引号字符串，返回解码后的值与结束位置（闭合引号之后）。
@@ -159,7 +179,7 @@ enum YAMLJSONSupport {
     }
 
     /// 把 YAML 纯量文本按核心模式推断为 null / bool / number / string。
-    static func scalarFromPlain(_ text: String) -> JSONFormatterLogic.Value {
+    static func scalarFromPlain(_ text: String) -> JSONValue {
         let trimmed = text.trimmingCharacters(in: CharacterSet(charactersIn: " \t"))
         if trimmed.isEmpty { return .null }
         let lower = trimmed.lowercased()

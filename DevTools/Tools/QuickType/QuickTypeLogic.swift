@@ -31,15 +31,12 @@ struct QuickTypeOptions: Equatable {
 
 enum QuickTypeError: LocalizedError, Equatable {
     case emptyInput
-    case invalidJSON(String)
     case invalidRootName(String)
 
     var errorDescription: String? {
         switch self {
         case .emptyInput:
             return "输入为空，请提供 JSON 内容。"
-        case .invalidJSON(let detail):
-            return "JSON 解析失败：\(detail)"
         case .invalidRootName(let reason):
             return "根类型名无效：\(reason)"
         }
@@ -49,11 +46,10 @@ enum QuickTypeError: LocalizedError, Equatable {
 enum QuickTypeLogic {
 
     static func convert(_ json: String, options: QuickTypeOptions = QuickTypeOptions()) throws -> String {
-        let trimmed = json.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { throw QuickTypeError.emptyInput }
+        guard !json.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw QuickTypeError.emptyInput }
         let rootName = try validatedRootName(options.rootName)
-        var parser = QuickTypeJSONParser(trimmed)
-        let value = try parser.parse()
+        // 重复键要全部保留，推断时才能合并它们的类型。
+        let value = try JSONDocument.parse(json, duplicateKeys: .keepAll)
         let rootType = QuickTypeModel.infer(value)
         let registry = QuickTypeRegistry(rootName: rootName, language: options.language)
         registry.build(root: rootType)

@@ -88,7 +88,7 @@ final class PHPSerializerTests: XCTestCase {
             XCTAssertEqual(error as? PHPSerializerLogic.SerializeError, .invalidNumber("NaN"))
         }
         XCTAssertThrowsError(try PHPSerializerLogic.serialize("{bad}")) { error in
-            XCTAssertTrue(error is OrderedJSONError)
+            XCTAssertEqual(error as? JSONParseError, JSONParseError(message: "对象的键必须使用双引号字符串", line: 1, column: 2))
         }
     }
 
