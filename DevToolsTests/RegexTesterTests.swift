@@ -112,6 +112,38 @@ final class RegexTesterTests: XCTestCase {
         XCTAssertThrowsError(try RegexTesterLogic.replace(pattern: "*", text: "abc", template: "x"))
     }
 
+    func testReportListsMatchesAndGroups() throws {
+        let matches = try RegexTesterLogic.matches(pattern: "(a)|(b)", text: "a-b")
+        XCTAssertEqual(RegexTesterLogic.report(for: matches), """
+        #1  位置 0 长度 1  "a"
+            捕获组 1: "a"  位置 0 长度 1
+            捕获组 2: 未匹配
+        #2  位置 2 长度 1  "b"
+            捕获组 1: 未匹配
+            捕获组 2: "b"  位置 2 长度 1
+        """)
+        XCTAssertEqual(RegexTesterLogic.report(for: []), "")
+    }
+
+    func testReportEscapesControlCharacters() throws {
+        let matches = try RegexTesterLogic.matches(pattern: "(?s).+", text: "\\\n\r\t")
+        XCTAssertEqual(RegexTesterLogic.report(for: matches), #"#1  位置 0 长度 4  "\\\n\r\t""#)
+    }
+
+    func testReportTruncation() throws {
+        XCTAssertEqual(RegexTesterLogic.maxReportedMatches, 200)
+
+        let atLimit = try RegexTesterLogic.matches(pattern: "a", text: String(repeating: "a", count: 200))
+        let full = RegexTesterLogic.report(for: atLimit).components(separatedBy: "\n")
+        XCTAssertEqual(full.count, 200)
+        XCTAssertEqual(full.last, "#200  位置 199 长度 1  \"a\"")
+
+        let overLimit = try RegexTesterLogic.matches(pattern: "a", text: String(repeating: "a", count: 201))
+        let truncated = RegexTesterLogic.report(for: overLimit).components(separatedBy: "\n")
+        XCTAssertEqual(truncated.count, 201)
+        XCTAssertEqual(truncated.last, "…… 共 201 个匹配，仅显示前 200 个")
+    }
+
     func testNoMatchAndEmptyText() throws {
         let empty = try RegexTesterLogic.test(pattern: "\\d+", text: "", replacementTemplate: "X")
         XCTAssertTrue(empty.matches.isEmpty)

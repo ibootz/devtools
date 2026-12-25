@@ -155,6 +155,22 @@ final class CertDecoderTests: XCTestCase {
         XCTAssertEqual(CertDecoderLogic.endMarker, "-----END CERTIFICATE-----")
     }
 
+    /// 复现：末尾 `=` 被去掉的证书，PEM 与裸 Base64 都应能解；多余的 `=` 沿用系统解码器原有的宽松行为。
+    func testDecodeWithoutPadding() throws {
+        let body = Self.certificatePEM
+            .components(separatedBy: .newlines)
+            .filter { !$0.hasPrefix("-----") && !$0.isEmpty }
+            .joined(separator: "\n")
+        XCTAssertTrue(body.hasSuffix("="), "证书数据须带填充，否则本用例没有意义")
+        let unpadded = body.replacingOccurrences(of: "=", with: "")
+
+        for base64 in [unpadded, body + "="] {
+            XCTAssertEqual(try CertDecoderLogic.decode(base64).serialNumber, expectedSerial)
+            let pem = "\(CertDecoderLogic.beginMarker)\n\(base64)\n\(CertDecoderLogic.endMarker)"
+            XCTAssertEqual(try CertDecoderLogic.decode(pem).serialNumber, expectedSerial)
+        }
+    }
+
     func testExtractFirstPEMCertificate() {
         XCTAssertNil(CertDecoderLogic.extractFirstPEMCertificate(from: "no pem here"))
         XCTAssertNil(CertDecoderLogic.extractFirstPEMCertificate(from: "-----BEGIN CERTIFICATE-----\nAAAA\n"))

@@ -83,8 +83,27 @@ final class Base64ImageTests: XCTestCase {
 
         // 语法合法的 Base64 但内容不是图片：纯解码保留字节，转 NSImage 时报错
         XCTAssertEqual(try? Base64ImageLogic.decodeBase64("AAAA").format, .unknown)
-        XCTAssertThrowsError(try Base64ImageLogic.decodeToImage("AAAA")) { error in
+        XCTAssertThrowsError(try Base64ImageLogic.decodeToImage("AAAA").image.get()) { error in
             XCTAssertEqual(error as? Base64ImageError, .invalidImageData)
+        }
+    }
+
+    /// 字节能解但不是图片：元数据照常返回，只有图片部分失败。
+    func testDecodeToImageKeepsMetadataForNonImageData() throws {
+        let decoded = try Base64ImageLogic.decodeToImage("data:image/png;base64,AAAA")
+        XCTAssertEqual(decoded.result.format, .unknown)
+        XCTAssertEqual(decoded.result.byteCount, 3)
+        XCTAssertEqual(decoded.result.declaredMimeType, "image/png")
+        XCTAssertThrowsError(try decoded.image.get()) { error in
+            XCTAssertEqual(error as? Base64ImageError, .invalidImageData)
+        }
+
+        let png = try Base64ImageLogic.decodeToImage(Self.onePixelPNGBase64)
+        XCTAssertEqual(png.result, try Base64ImageLogic.decodeBase64(Self.onePixelPNGBase64))
+
+        // 连 Base64 都不合法时整体抛错
+        XCTAssertThrowsError(try Base64ImageLogic.decodeToImage("not base64!!!")) { error in
+            XCTAssertEqual(error as? Base64ImageError, .invalidBase64)
         }
     }
 
@@ -106,7 +125,7 @@ final class Base64ImageTests: XCTestCase {
     }
 
     func testPNGRoundTripFromEmbeddedConstant() throws {
-        let image = try Base64ImageLogic.decodeToImage(Self.onePixelPNGBase64)
+        let image = try Base64ImageLogic.decodeToImage(Self.onePixelPNGBase64).image.get()
         XCTAssertEqual(image.size.width, 1)
         XCTAssertEqual(image.size.height, 1)
 
@@ -120,13 +139,13 @@ final class Base64ImageTests: XCTestCase {
         XCTAssertEqual(Array(decoded.data.prefix(8)), Self.pngSignature)
         XCTAssertEqual(decoded.byteCount, payload.byteCount)
 
-        let roundTripped = try Base64ImageLogic.decodeToImage(payload.base64)
+        let roundTripped = try Base64ImageLogic.decodeToImage(payload.base64).image.get()
         XCTAssertEqual(roundTripped.size.width, 1)
         XCTAssertEqual(roundTripped.size.height, 1)
     }
 
     func testJPEGRoundTripFromEmbeddedConstant() throws {
-        let image = try Base64ImageLogic.decodeToImage(Self.onePixelPNGBase64)
+        let image = try Base64ImageLogic.decodeToImage(Self.onePixelPNGBase64).image.get()
 
         let payload = try Base64ImageLogic.encode(image: image, format: .jpeg, jpegQuality: 0.8)
         XCTAssertEqual(payload.format, .jpeg)
@@ -138,7 +157,7 @@ final class Base64ImageTests: XCTestCase {
         XCTAssertEqual(decoded.declaredMimeType, "image/jpeg")
         XCTAssertEqual(Array(decoded.data.prefix(3)), [0xFF, 0xD8, 0xFF])
 
-        let roundTripped = try Base64ImageLogic.decodeToImage(payload.dataURL)
+        let roundTripped = try Base64ImageLogic.decodeToImage(payload.dataURL).image.get()
         XCTAssertEqual(roundTripped.size.width, 1)
         XCTAssertEqual(roundTripped.size.height, 1)
 

@@ -97,57 +97,14 @@ enum Base64EncodeLogic {
 
     /// 解码为原始字节。容错空白、缺失的填充与 URL-safe 字母表；非法字符或非法填充抛错。
     static func decodeToData(_ text: String) throws -> Data {
-        let stripped = text.filter { !$0.isWhitespace }
-        guard !stripped.isEmpty else { return Data() }
-
-        let alphabet = Set("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/=")
-        var normalized = ""
-        normalized.reserveCapacity(stripped.count + 3)
-
-        for character in stripped {
-            let mapped: Character
-            switch character {
-            case "-": mapped = "+"
-            case "_": mapped = "/"
-            default: mapped = character
-            }
-            guard alphabet.contains(mapped) else {
-                throw Base64EncodeError.invalidCharacter(character)
-            }
-            normalized.append(mapped)
-        }
-
-        if let firstPad = normalized.firstIndex(of: "=") {
-            // "=" 只能出现在末尾
-            let padding = normalized[firstPad...]
-            if padding.contains(where: { $0 != "=" }) {
-                throw Base64EncodeError.invalidPadding
-            }
-            let dataCount = normalized.distance(from: normalized.startIndex, to: firstPad)
-            let padCount = normalized.distance(from: firstPad, to: normalized.endIndex)
-            if padCount > 2 {
-                throw Base64EncodeError.invalidPadding
-            }
-            if dataCount % 4 == 1 {
-                throw Base64EncodeError.invalidLength
-            }
-            let required = (4 - dataCount % 4) % 4
-            if padCount != required {
-                throw Base64EncodeError.invalidPadding
-            }
-        } else {
-            let remainder = normalized.count % 4
-            if remainder == 1 {
-                throw Base64EncodeError.invalidLength
-            }
-            if remainder > 0 {
-                normalized += String(repeating: "=", count: 4 - remainder)
+        do {
+            return try Base64Decoding.decode(text)
+        } catch {
+            switch error {
+            case .invalidCharacter(let character): throw Base64EncodeError.invalidCharacter(character)
+            case .invalidPadding: throw Base64EncodeError.invalidPadding
+            case .invalidLength: throw Base64EncodeError.invalidLength
             }
         }
-
-        guard let data = Data(base64Encoded: normalized, options: []) else {
-            throw Base64EncodeError.invalidPadding
-        }
-        return data
     }
 }

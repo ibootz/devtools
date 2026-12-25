@@ -94,6 +94,34 @@ struct JWTVerificationResult: Equatable {
             return "不支持的 HMAC 算法：\(algorithm)"
         }
     }
+
+    /// 综合密钥、签名与时间声明得出的展示状态。`secret` 为验签时使用的密钥。
+    func status(secret: String) -> JWTVerificationStatus {
+        if secret.isEmpty && (algorithm?.uppercased().hasPrefix("HS") ?? false) {
+            return .needsSecret
+        }
+        if isValid && !decoded.claims.isExpired && !decoded.claims.isNotYetValid {
+            return .valid(message: message)
+        }
+        return .problem(message: message)
+    }
+}
+
+/// 验签结果的展示状态。
+enum JWTVerificationStatus: Equatable {
+    /// HMAC 算法但尚未输入密钥。
+    case needsSecret
+    /// 签名有效且在有效期内。
+    case valid(message: String)
+    /// 签名或算法有问题，或签名有效但不在有效期内。
+    case problem(message: String)
+
+    var message: String {
+        switch self {
+        case .needsSecret: return "输入 HMAC 密钥以校验签名"
+        case .valid(let message), .problem(let message): return message
+        }
+    }
 }
 
 /// 纯函数：JWT 解码、时间声明解析与 HMAC 验签。
@@ -106,21 +134,12 @@ enum JWTLogic {
 
     /// Base64URL 解码，容忍缺失或多余的尾部 `=` 填充。
     static func base64URLDecode(_ input: String) -> Data? {
-        var text = input.trimmingCharacters(in: .whitespacesAndNewlines)
-        while text.hasSuffix("=") { text.removeLast() }
-        guard !text.isEmpty else { return nil }
-        let allowed = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_+-/")
-        guard text.unicodeScalars.allSatisfy({ allowed.contains($0) }) else { return nil }
-        let remainder = text.count % 4
-        if remainder == 1 { return nil }
-        text = text.replacingOccurrences(of: "-", with: "+")
-            .replacingOccurrences(of: "_", with: "/")
-        if remainder == 2 {
-            text += "=="
-        } else if remainder == 3 {
-            text += "="
-        }
-        return Data(base64Encoded: text)
+        let text = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        // 令牌段内不允许空白：签名按原文计算，放行只会把格式错误变成「签名无效」。
+        guard !text.contains(where: \.isWhitespace),
+              let data = try? Base64Decoding.decode(text, allowsExcessPadding: true),
+              !data.isEmpty else { return nil }
+        return data
     }
 
     /// Base64URL 编码（无 `=` 填充）。

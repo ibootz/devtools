@@ -105,6 +105,7 @@ final class JWTTests: XCTestCase {
         XCTAssertNil(JWTLogic.base64URLDecode("a"))
         XCTAssertNil(JWTLogic.base64URLDecode("****"))
         XCTAssertNil(JWTLogic.base64URLDecode("abcde"))
+        XCTAssertNil(JWTLogic.base64URLDecode("eyJh Ijox\nfQ"), "段内空白仍视为格式错误")
 
         // 完整令牌的 payload 段带多余 "==" 仍能解码
         let paddedToken = "\(ioHeaderSegment).\(ioPayloadSegment)==.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c"
@@ -359,6 +360,41 @@ final class JWTTests: XCTestCase {
 
         let active = try JWTLogic.verifyHMAC(token, secret: "s", now: Date(timeIntervalSince1970: 1_750_000_000))
         XCTAssertEqual(active.message, "签名有效")
+    }
+
+    func testVerificationStatus() throws {
+        func status(_ token: String, secret: String, at seconds: TimeInterval = 1_750_000_000) throws -> JWTVerificationStatus {
+            try JWTLogic.verifyHMAC(token, secret: secret, now: Date(timeIntervalSince1970: seconds))
+                .status(secret: secret)
+        }
+        let token = try makeToken(
+            header: "{\"alg\":\"HS256\"}",
+            payload: "{\"exp\":1800000000,\"nbf\":1700003600}",
+            algorithm: "HS256",
+            secret: "s"
+        )
+
+        XCTAssertEqual(try status(token, secret: "s"), .valid(message: "签名有效"))
+        XCTAssertEqual(try status(token, secret: "wrong"), .problem(message: "签名无效"))
+
+        // 签名有效但不在有效期内，不算有效
+        XCTAssertEqual(try status(token, secret: "s", at: 1_800_000_000), .problem(message: "签名有效，但令牌已过期"))
+        XCTAssertEqual(try status(token, secret: "s", at: 1_700_000_000), .problem(message: "签名有效，但令牌尚未生效 (nbf)"))
+
+        // 没有密钥时，HMAC 算法提示输入密钥，优先于其他结果；alg 大小写不敏感
+        XCTAssertEqual(try status(token, secret: ""), .needsSecret)
+        XCTAssertEqual(try status(token, secret: "", at: 1_800_000_000), .needsSecret)
+        let lowercased = try makeToken(header: "{\"alg\":\"hs512\"}", payload: "{}")
+        XCTAssertEqual(try status(lowercased, secret: ""), .needsSecret)
+        XCTAssertEqual(JWTVerificationStatus.needsSecret.message, "输入 HMAC 密钥以校验签名")
+
+        // 非 HMAC 算法与密钥无关，没有密钥也直接给出问题
+        let none = try makeToken(header: "{\"alg\":\"none\"}", payload: "{}")
+        XCTAssertEqual(try status(none, secret: "").message, "alg=none：未签名，不视为有效签名")
+        let rs256 = try makeToken(header: "{\"alg\":\"RS256\"}", payload: "{}")
+        XCTAssertEqual(try status(rs256, secret: ""), .problem(message: "不支持的 HMAC 算法：RS256"))
+        let missing = try makeToken(header: "{}", payload: "{}")
+        XCTAssertEqual(try status(missing, secret: ""), .problem(message: "缺少 alg 字段"))
     }
 
     func testToolMetadata() {

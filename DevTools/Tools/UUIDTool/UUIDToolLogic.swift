@@ -80,6 +80,38 @@ struct RandomSource {
     }
 }
 
+/// 可生成的标识符类型。
+enum UUIDGenerateKind: String, CaseIterable, Identifiable {
+    case uuidV1
+    case uuidV3
+    case uuidV4
+    case uuidV5
+    case ulid
+    case nanoID
+    case objectID
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .uuidV1: return "UUID v1"
+        case .uuidV3: return "UUID v3 (MD5)"
+        case .uuidV4: return "UUID v4"
+        case .uuidV5: return "UUID v5 (SHA-1)"
+        case .ulid: return "ULID"
+        case .nanoID: return "Nano ID"
+        case .objectID: return "MongoDB ObjectID"
+        }
+    }
+
+    var isUUID: Bool {
+        switch self {
+        case .uuidV1, .uuidV3, .uuidV4, .uuidV5: return true
+        default: return false
+        }
+    }
+}
+
 /// UUID 解码结果。
 struct DecodedUUID: Equatable {
     let normalized: String
@@ -148,6 +180,42 @@ enum UUIDToolLogic {
 
     /// UUID 纪元（1582-10-15T00:00:00Z）与 Unix 纪元相差的毫秒数。
     private static let uuidEpochOffsetMilliseconds: Int64 = 12_219_292_800_000
+
+    // MARK: - 批量生成
+
+    /// 单次批量生成允许的数量。
+    static let batchCountRange = 1...100
+
+    /// 批量生成标识符。
+    /// - Parameters:
+    ///   - count: 数量，超出 `batchCountRange` 时夹取到边界。
+    ///   - uppercase: 是否输出大写，只作用于 UUID 类。
+    ///   - namespace: 仅 UUID v3 / v5 使用。
+    ///   - name: 仅 UUID v3 / v5 使用。
+    ///   - random: 随机字节源，测试可注入固定值。
+    static func generate(
+        _ kind: UUIDGenerateKind,
+        count: Int,
+        uppercase: Bool = false,
+        namespace: String = Namespace.dns,
+        name: String = "",
+        random: RandomSource = .secure
+    ) throws -> [String] {
+        let total = min(max(count, batchCountRange.lowerBound), batchCountRange.upperBound)
+        return try (0..<total).map { _ in
+            let value: String
+            switch kind {
+            case .uuidV1: value = try uuidV1(random: random)
+            case .uuidV3: value = try uuidV3(namespace: namespace, name: name)
+            case .uuidV4: value = uuidV4(random: random)
+            case .uuidV5: value = try uuidV5(namespace: namespace, name: name)
+            case .ulid: value = try ulid(random: random)
+            case .nanoID: value = try nanoID(random: random)
+            case .objectID: value = try objectID(random: random)
+            }
+            return kind.isUUID && uppercase ? value.uppercased() : value
+        }
+    }
 
     // MARK: - UUID 生成
 

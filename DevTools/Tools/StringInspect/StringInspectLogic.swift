@@ -187,9 +187,7 @@ enum StringInspectLogic {
 
     /// Base64 解码为 UTF-8 文本（解码前忽略空白字符）。
     static func base64Decode(_ text: String) throws -> String {
-        let compact = text.filter { !$0.isWhitespace }
-        guard !compact.isEmpty else { return "" }
-        guard let data = Data(base64Encoded: compact) else {
+        guard let data = try? Base64Decoding.decode(text, allowsExcessPadding: true) else {
             throw StringInspectError.invalidBase64
         }
         guard let decoded = String(data: data, encoding: .utf8) else {

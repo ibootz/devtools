@@ -13,38 +13,6 @@ enum UUIDTool {
     }
 }
 
-/// 可生成的标识符类型。
-enum UUIDGenerateKind: String, CaseIterable, Identifiable {
-    case uuidV1
-    case uuidV3
-    case uuidV4
-    case uuidV5
-    case ulid
-    case nanoID
-    case objectID
-
-    var id: String { rawValue }
-
-    var title: String {
-        switch self {
-        case .uuidV1: return "UUID v1"
-        case .uuidV3: return "UUID v3 (MD5)"
-        case .uuidV4: return "UUID v4"
-        case .uuidV5: return "UUID v5 (SHA-1)"
-        case .ulid: return "ULID"
-        case .nanoID: return "Nano ID"
-        case .objectID: return "MongoDB ObjectID"
-        }
-    }
-
-    var isUUID: Bool {
-        switch self {
-        case .uuidV1, .uuidV3, .uuidV4, .uuidV5: return true
-        default: return false
-        }
-    }
-}
-
 private struct UUIDNamespacePreset: Identifiable {
     let id: String
     let value: String
@@ -93,7 +61,7 @@ struct UUIDToolView: View {
                 .labelsHidden()
                 .frame(maxWidth: 220)
 
-                Stepper("Count: \(count)", value: $count, in: 1...100)
+                Stepper("Count: \(count)", value: $count, in: UUIDToolLogic.batchCountRange)
                 Toggle("Uppercase UUID", isOn: $uppercase)
                     .toggleStyle(.checkbox)
                     .disabled(!kind.isUUID)
@@ -139,30 +107,14 @@ struct UUIDToolView: View {
 
     private func generate() {
         generateError = nil
-        let total = max(1, min(count, 100))
         do {
-            var lines: [String] = []
-            lines.reserveCapacity(total)
-            for _ in 0..<total {
-                let value: String
-                switch kind {
-                case .uuidV1:
-                    value = try UUIDToolLogic.uuidV1()
-                case .uuidV3:
-                    value = try UUIDToolLogic.uuidV3(namespace: namespace, name: name)
-                case .uuidV4:
-                    value = UUIDToolLogic.uuidV4()
-                case .uuidV5:
-                    value = try UUIDToolLogic.uuidV5(namespace: namespace, name: name)
-                case .ulid:
-                    value = try UUIDToolLogic.ulid()
-                case .nanoID:
-                    value = try UUIDToolLogic.nanoID()
-                case .objectID:
-                    value = try UUIDToolLogic.objectID()
-                }
-                lines.append(kind.isUUID && uppercase ? value.uppercased() : value)
-            }
+            let lines = try UUIDToolLogic.generate(
+                kind,
+                count: count,
+                uppercase: uppercase,
+                namespace: namespace,
+                name: name
+            )
             generated = lines.joined(separator: "\n")
         } catch {
             generated = ""

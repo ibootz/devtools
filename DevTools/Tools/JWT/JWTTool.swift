@@ -133,26 +133,26 @@ struct JWTView: View {
 
     @ViewBuilder
     private var verificationRow: some View {
-        if let result = verification {
-            let needsSecret = secret.isEmpty && (result.algorithm?.uppercased().hasPrefix("HS") ?? false)
-            let effectiveValid = result.isValid
-                && !result.decoded.claims.isExpired
-                && !result.decoded.claims.isNotYetValid
-            let message = needsSecret ? "输入 HMAC 密钥以校验签名" : result.message
-            let color: Color = needsSecret ? .gray : (effectiveValid ? .green : .orange)
-            let icon = needsSecret
-                ? "key"
-                : (effectiveValid ? "checkmark.seal.fill" : "exclamationmark.triangle.fill")
+        if let status = verification?.status(secret: secret) {
+            let (icon, color) = appearance(of: status)
             HStack(spacing: 6) {
                 Image(systemName: icon)
                     .foregroundStyle(color)
-                Text(message)
+                Text(status.message)
                     .foregroundStyle(color)
                 Spacer()
             }
         } else {
             Text("(none)")
                 .font(.system(.body, design: .monospaced))
+        }
+    }
+
+    private func appearance(of status: JWTVerificationStatus) -> (icon: String, color: Color) {
+        switch status {
+        case .needsSecret: return ("key", .gray)
+        case .valid: return ("checkmark.seal.fill", .green)
+        case .problem: return ("exclamationmark.triangle.fill", .orange)
         }
     }
 

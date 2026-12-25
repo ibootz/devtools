@@ -276,14 +276,15 @@ struct Base64ImageView: View {
             return
         }
         do {
-            let result = try Base64ImageLogic.decodeBase64(trimmed)
-            decodedResult = result
-            if let image = NSImage(data: result.data), image.size.width > 0, image.size.height > 0 {
+            let decoded = try Base64ImageLogic.decodeToImage(trimmed)
+            decodedResult = decoded.result
+            switch decoded.image {
+            case .success(let image):
                 decodedImage = image
                 decodeError = nil
-            } else {
+            case .failure(let error):
                 decodedImage = nil
-                decodeError = Base64ImageError.invalidImageData.localizedDescription
+                decodeError = error.localizedDescription
             }
         } catch {
             decodedResult = nil
