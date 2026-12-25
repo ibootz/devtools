@@ -98,7 +98,7 @@ class ToolRenderingTestCase: XCTestCase {
 
     private static func window(for tool: Tool) -> NSWindow {
         // 平时没有辅助功能客户端，SwiftUI 不会生成无障碍节点。
-        NSApp.accessibilitySetValue(true, forAttribute: .init(rawValue: "AXEnhancedUserInterface"))
+        NSApp.perform(NSSelectorFromString("accessibilitySetValue:forAttribute:"), with: true, with: "AXEnhancedUserInterface")
         let window = NSWindow(
             contentRect: NSRect(x: -20_000, y: -20_000, width: 940, height: 700),
             styleMask: [.titled], backing: .buffered, defer: false
