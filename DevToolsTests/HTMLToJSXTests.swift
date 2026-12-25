@@ -76,6 +76,24 @@ final class HTMLToJSXTests: XCTestCase {
         XCTAssertEqual(try HTMLToJSXLogic.convert(input), expected)
     }
 
+    func testStyleDecodesHTMLEntities() throws {
+        XCTAssertEqual(
+            try HTMLToJSXLogic.convert("<div style=\"font-family: &quot;Arial&quot;; color: red\">x</div>"),
+            "<div style={{ fontFamily: \"\\\"Arial\\\"\", color: \"red\" }}>x</div>"
+        )
+        XCTAssertEqual(
+            try HTMLToJSXLogic.convert("<div style=\"content: &#39;a;b&#39;; background: url(a?x=1&amp;y=2)\">x</div>"),
+            "<div style={{ content: \"'a;b'\", background: \"url(a?x=1&y=2)\" }}>x</div>"
+        )
+    }
+
+    func testNonStyleAttributesKeepEntities() throws {
+        XCTAssertEqual(
+            try HTMLToJSXLogic.convert("<a href=\"?a=1&amp;b=2\" title=\"&quot;q&quot;\">x</a>"),
+            "<a href=\"?a=1&amp;b=2\" title=\"&quot;q&quot;\">x</a>"
+        )
+    }
+
     func testIndentOption() throws {
         let output = try HTMLToJSXLogic.convert(
             "<div><p>a</p></div>",

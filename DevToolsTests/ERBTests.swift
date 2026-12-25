@@ -46,6 +46,56 @@ final class ERBTests: XCTestCase {
         )
     }
 
+    func testBeautifyVoidElementsDoNotIndentFollowingContent() throws {
+        XCTAssertEqual(
+            try ERBLogic.beautify("<div><br><p>a</p></div>"),
+            "<div>\n  <br>\n  <p>a</p>\n</div>"
+        )
+        XCTAssertEqual(
+            try ERBLogic.beautify("<div><img src=\"<%= url %>\" alt=\"x\"><p>a</p></div>"),
+            "<div>\n  <img src=\"<%= url %>\" alt=\"x\">\n  <p>a</p>\n</div>"
+        )
+    }
+
+    func testBeautifyVoidElementsInsideBlock() throws {
+        let input = "<ul><% items.each do |item| %><li><%= item %><br><INPUT name=\"q\"></li><hr><% end %></ul><p>z</p>"
+        let expected = "<ul>\n" +
+            "  <% items.each do |item| %>\n" +
+            "    <li>\n" +
+            "      <%= item %>\n" +
+            "      <br>\n" +
+            "      <INPUT name=\"q\">\n" +
+            "    </li>\n" +
+            "    <hr>\n" +
+            "  <% end %>\n" +
+            "</ul>\n" +
+            "<p>z</p>"
+        XCTAssertEqual(try ERBLogic.beautify(input), expected)
+    }
+
+    func testBeautifyMultilineScriptHasNoExtraBlankLine() throws {
+        let input = "<div><script>\nvar a = <%= a %>;\n</script><p>x</p></div>"
+        let expected = "<div>\n" +
+            "  <script>\n" +
+            "\n" +
+            "var a = <%= a %>;\n" +
+            "  </script>\n" +
+            "  <p>x</p>\n" +
+            "</div>"
+        XCTAssertEqual(try ERBLogic.beautify(input), expected)
+    }
+
+    func testBeautifyBranchTagsAlignWithOpener() throws {
+        let input = "<% case x %><% when 1 %><br><% else %><p>b</p><% end %>"
+        let expected = "<% case x %>\n" +
+            "<% when 1 %>\n" +
+            "  <br>\n" +
+            "<% else %>\n" +
+            "  <p>b</p>\n" +
+            "<% end %>"
+        XCTAssertEqual(try ERBLogic.beautify(input), expected)
+    }
+
     func testMinifyPreservesERBTagsAndDropsComments() throws {
         let input = "<ul>\n  <% items.each do |item| %>\n    <li><%= item.name %></li>\n  <% end %>\n  <%# comment %>\n</ul>"
         XCTAssertEqual(

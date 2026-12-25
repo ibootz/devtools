@@ -229,7 +229,7 @@ struct MarkupTokenizer {
         var back = tagEnd - 2
         while back > start && isWhitespace(chars[back]) { back -= 1 }
         var selfClosing = chars[back] == "/"
-        if mode == .html && MarkupTokenizer.voidElements.contains(name) {
+        if mode != .xml && MarkupTokenizer.voidElements.contains(name) {
             selfClosing = true
         }
 

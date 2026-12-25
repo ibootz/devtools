@@ -49,6 +49,16 @@ final class XMLTests: XCTestCase {
         )
     }
 
+    func testHTMLVoidElementNamesAreOrdinaryElements() throws {
+        XCTAssertEqual(
+            try XMLLogic.beautify("<root><link><a>x</a></link><br>y</br></root>"),
+            "<root>\n  <link>\n    <a>x</a>\n  </link>\n  <br>y</br>\n</root>"
+        )
+        XCTAssertThrowsError(try XMLLogic.beautify("<root><br></root>")) { error in
+            XCTAssertEqual(error as? FormatterError, .malformed("标签不匹配：期望 </br>，实际 </root>"))
+        }
+    }
+
     func testBeautifyIndentOptions() throws {
         let input = "<root><a>x</a></root>"
         XCTAssertEqual(
