@@ -79,4 +79,13 @@ final class StringCaseConverterTests: XCTestCase {
         XCTAssertEqual(results.first { $0.style == .snakeCase }?.value, "http_server")
         XCTAssertEqual(results.first { $0.style == .snakeCase }?.title, "snake_case")
     }
+
+    /// 首字母用 Unicode 标题大小写映射，期望值取自 Python `str.title()`。
+    func testCapitalizationUsesTitlecaseMapping() {
+        XCTAssertEqual(StringCaseConverterLogic.convert("ßa straße", to: .titleCase), "Ssa Straße")
+        XCTAssertEqual(StringCaseConverterLogic.convert("\u{1C6}ungla", to: .pascalCase), "\u{1C5}ungla")
+        XCTAssertEqual(StringCaseConverterLogic.convert("\u{FB01}ne", to: .sentenceCase), "Fine")
+        XCTAssertEqual(StringCaseConverterLogic.convert("e\u{301}cole", to: .titleCase), "E\u{301}cole")
+        XCTAssertEqual(StringCaseConverterLogic.convert("ßa", to: .constantCase), "SSA")
+    }
 }

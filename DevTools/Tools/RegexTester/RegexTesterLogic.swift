@@ -48,17 +48,28 @@ struct RegexTestResult: Equatable {
 
 enum RegexTesterError: LocalizedError, Equatable {
     case invalidPattern(message: String)
+    /// 匹配超过时限被中止，多为嵌套量词引起的灾难性回溯。
+    case timedOut(seconds: TimeInterval)
+    /// 正则引擎中途放弃（回溯栈超出上限），结果不完整。
+    case matchingFailed
 
     var errorDescription: String? {
         switch self {
         case .invalidPattern(let message):
             return "无效的正则表达式：\(message)"
+        case .timedOut(let seconds):
+            return "匹配超过 \(seconds.formatted()) 秒，已中止：请简化嵌套量词（例如把 (a+)+ 改成 a+）或缩短文本"
+        case .matchingFailed:
+            return "匹配所需的回溯超出正则引擎上限，已中止：请简化重复分组（例如把 (a|b)+ 改成 [ab]+）或缩短文本"
         }
     }
 }
 
 /// 纯逻辑：编译正则、收集全部匹配与捕获组、按模板替换。
 enum RegexTesterLogic {
+
+    /// 单次匹配的默认时限（秒）。
+    static let defaultTimeLimit: TimeInterval = 2
 
     // MARK: - 编译
 
@@ -78,27 +89,52 @@ enum RegexTesterLogic {
         pattern: String,
         text: String,
         options: RegexTesterOptions = RegexTesterOptions(),
-        replacementTemplate: String = ""
+        replacementTemplate: String = "",
+        timeLimit: TimeInterval = defaultTimeLimit
     ) throws -> RegexTestResult {
         let regex = try compile(pattern: pattern, options: options)
-        let matches = try collectMatches(regex: regex, text: text)
-        let replaced = replace(compiled: regex, text: text, template: replacementTemplate)
-        return RegexTestResult(matches: matches, replaced: replaced)
+        let results = try rawMatches(regex: regex, text: text, timeLimit: timeLimit)
+        return RegexTestResult(
+            matches: items(from: results, text: text),
+            replaced: replace(results, regex: regex, text: text, template: replacementTemplate)
+        )
     }
 
     /// 只返回匹配项。
     static func matches(
         pattern: String,
         text: String,
-        options: RegexTesterOptions = RegexTesterOptions()
+        options: RegexTesterOptions = RegexTesterOptions(),
+        timeLimit: TimeInterval = defaultTimeLimit
     ) throws -> [RegexMatchItem] {
         let regex = try compile(pattern: pattern, options: options)
-        return try collectMatches(regex: regex, text: text)
+        return items(from: try rawMatches(regex: regex, text: text, timeLimit: timeLimit), text: text)
     }
 
-    private static func collectMatches(regex: NSRegularExpression, text: String) throws -> [RegexMatchItem] {
-        let fullRange = NSRange(location: 0, length: (text as NSString).length)
-        let rawMatches = regex.matches(in: text, options: [], range: fullRange)
+    /// 引擎超时或回溯栈溢出时抛错；`NSRegularExpression.matches` 在这两种情况下分别会卡死、静默返回空数组。
+    private static func rawMatches(
+        regex: NSRegularExpression,
+        text: String,
+        timeLimit: TimeInterval
+    ) throws -> [NSTextCheckingResult] {
+        let deadline = ProcessInfo.processInfo.systemUptime + timeLimit
+        var results: [NSTextCheckingResult] = []
+        var failure: RegexTesterError?
+        let range = NSRange(location: 0, length: text.utf16.count)
+        regex.enumerateMatches(in: text, options: [.reportProgress, .reportCompletion], range: range) { match, flags, stop in
+            if let match { results.append(match) }
+            if flags.contains(.internalError) {
+                failure = .matchingFailed
+            } else if flags.contains(.progress), ProcessInfo.processInfo.systemUptime > deadline {
+                failure = .timedOut(seconds: timeLimit)
+                stop.pointee = true
+            }
+        }
+        if let failure { throw failure }
+        return results
+    }
+
+    private static func items(from rawMatches: [NSTextCheckingResult], text: String) -> [RegexMatchItem] {
         var items: [RegexMatchItem] = []
         items.reserveCapacity(rawMatches.count)
 
@@ -160,15 +196,32 @@ enum RegexTesterLogic {
         pattern: String,
         text: String,
         options: RegexTesterOptions = RegexTesterOptions(),
-        template: String
+        template: String,
+        timeLimit: TimeInterval = defaultTimeLimit
     ) throws -> String {
         let regex = try compile(pattern: pattern, options: options)
-        return replace(compiled: regex, text: text, template: template)
+        let results = try rawMatches(regex: regex, text: text, timeLimit: timeLimit)
+        return replace(results, regex: regex, text: text, template: template)
     }
 
-    private static func replace(compiled regex: NSRegularExpression, text: String, template: String) -> String {
-        let range = NSRange(location: 0, length: (text as NSString).length)
-        return regex.stringByReplacingMatches(in: text, options: [], range: range, withTemplate: template)
+    /// 用已有的匹配结果拼出替换后的文本，不重新匹配。
+    private static func replace(
+        _ results: [NSTextCheckingResult],
+        regex: NSRegularExpression,
+        text: String,
+        template: String
+    ) -> String {
+        guard !results.isEmpty else { return text }
+        let source = text as NSString
+        let output = NSMutableString()
+        var position = 0
+        for result in results {
+            output.append(source.substring(with: NSRange(location: position, length: result.range.location - position)))
+            output.append(regex.replacementString(for: result, in: text, offset: 0, template: template))
+            position = result.range.location + result.range.length
+        }
+        output.append(source.substring(from: position))
+        return output as String
     }
 
     // MARK: - 工具
@@ -176,7 +229,8 @@ enum RegexTesterLogic {
     /// 安全地把 NSRange 转回 Swift String 子串；越界或 NSNotFound 返回 nil，绝不崩溃。
     static func substring(in text: String, range: NSRange) -> String? {
         guard range.location != NSNotFound, range.location >= 0, range.length >= 0 else { return nil }
-        guard range.location + range.length <= (text as NSString).length else { return nil }
+        let length = text.utf16.count
+        guard range.location <= length, range.length <= length - range.location else { return nil }
         guard let swiftRange = Range(range, in: text) else { return nil }
         return String(text[swiftRange])
     }

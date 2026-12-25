@@ -316,4 +316,18 @@ final class ColorToolsTests: XCTestCase {
         XCTAssertEqual(tool.category, .inspector)
         XCTAssertEqual(tool.keywords, ["Color", "HEX", "RGB", "HSL", "颜色"])
     }
+
+    /// CSS `<angle>` 的四种单位：180deg = 200grad = πrad = 0.5turn。
+    func testHueAngleUnits() throws {
+        for hue in ["180", "180deg", "200grad", "3.14159265358979rad", "0.5turn", "-0.5turn", "1.5TURN"] {
+            let color = try ColorToolsLogic.parse("hsl(\(hue) 100% 50%)")
+            assertColor(color, r: 0, g: 255, b: 255, accuracy: 1e-6)
+            assertColor(try ColorToolsLogic.parse("hsv(\(hue), 100%, 100%)"), r: 0, g: 255, b: 255, accuracy: 1e-6)
+        }
+        for hue in ["turn", "1turns", "1e308turn"] {
+            assertColorError("hsl(\(hue) 100% 50%)") { error in
+                if case .invalidValue = error { return true } else { return false }
+            }
+        }
+    }
 }

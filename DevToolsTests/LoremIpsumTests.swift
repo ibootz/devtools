@@ -177,4 +177,12 @@ final class LoremIpsumTests: XCTestCase {
         XCTAssertNotEqual(seqA, seqC)
         XCTAssertEqual(seqA[0], 0xE220_A839_7B1D_CDAF)
     }
+
+    /// 固定种子可复现，不传种子则每次重新取随机种子。
+    func testOmittedSeedProducesDifferentOutput() throws {
+        for kind in LoremUnit.allCases {
+            let options = LoremOptions(kind: kind, count: 50, startWithLoremIpsum: false)
+            XCTAssertNotEqual(try LoremIpsumLogic.generate(options), try LoremIpsumLogic.generate(options), kind.rawValue)
+        }
+    }
 }

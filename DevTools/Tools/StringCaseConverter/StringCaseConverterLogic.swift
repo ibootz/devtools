@@ -100,7 +100,10 @@ enum StringCaseConverterLogic {
 
     /// 把输入转换为指定命名风格；空输入或纯分隔符输入返回空字符串。
     static func convert(_ input: String, to style: StringCaseStyle) -> String {
-        let tokens = words(in: input)
+        join(words(in: input), as: style)
+    }
+
+    private static func join(_ tokens: [String], as style: StringCaseStyle) -> String {
         guard !tokens.isEmpty else { return "" }
 
         switch style {
@@ -139,13 +142,15 @@ enum StringCaseConverterLogic {
 
     /// 一次输出全部命名风格的结果（保持 `StringCaseStyle.allCases` 顺序）。
     static func convertAll(_ input: String) -> [CaseConversion] {
-        StringCaseStyle.allCases.map { style in
-            CaseConversion(style: style, value: convert(input, to: style))
+        let tokens = words(in: input)
+        return StringCaseStyle.allCases.map { style in
+            CaseConversion(style: style, value: join(tokens, as: style))
         }
     }
 
+    /// 首字母用 Unicode 标题大小写映射：`ß` → `Ss`、`ǆ` → `ǅ`，与全大写映射（`SS`、`Ǆ`）不同。
     private static func capitalized(_ word: String) -> String {
-        guard let first = word.first else { return "" }
-        return String(first).uppercased() + word.dropFirst().lowercased()
+        guard let first = word.unicodeScalars.first else { return "" }
+        return first.properties.titlecaseMapping + String(word.unicodeScalars.dropFirst()).lowercased()
     }
 }

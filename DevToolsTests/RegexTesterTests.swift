@@ -175,4 +175,52 @@ final class RegexTesterTests: XCTestCase {
         XCTAssertNil(RegexTesterLogic.substring(in: "abc", range: NSRange(location: 10, length: 1)))
         XCTAssertNil(RegexTesterLogic.substring(in: "abc", range: NSRange(location: NSNotFound, length: 0)))
     }
+
+    // MARK: - 匹配中止
+
+    func testCatastrophicBacktrackingTimesOut() {
+        let text = String(repeating: "a", count: 40) + "b"
+        let started = Date()
+        XCTAssertThrowsError(try RegexTesterLogic.test(pattern: "(a+)+$", text: text, timeLimit: 0.2)) { error in
+            XCTAssertEqual(error as? RegexTesterError, .timedOut(seconds: 0.2))
+            XCTAssertTrue(error.localizedDescription.contains("0.2 秒"))
+        }
+        XCTAssertThrowsError(try RegexTesterLogic.matches(pattern: "(a+)+$", text: text, timeLimit: 0.2))
+        XCTAssertThrowsError(try RegexTesterLogic.replace(pattern: "(a+)+$", text: text, template: "", timeLimit: 0.2))
+        XCTAssertLessThan(Date().timeIntervalSince(started), 10)
+    }
+
+    /// `(a|b)+` 必然匹配全文；引擎回溯栈溢出时应报错，而不是显示「没有匹配」。
+    func testEngineOverflowIsReportedInsteadOfNoMatch() throws {
+        XCTAssertEqual(try RegexTesterLogic.matches(pattern: "(a|b)+", text: String(repeating: "ab", count: 500)).count, 1)
+        XCTAssertThrowsError(
+            try RegexTesterLogic.test(pattern: "(a|b)+", text: String(repeating: "ab", count: 500_000))
+        ) { error in
+            XCTAssertEqual(error as? RegexTesterError, .matchingFailed)
+        }
+    }
+
+    /// 期望值取自 NSRegularExpression.stringByReplacingMatches。
+    func testReplacementTemplateFollowsFoundationSyntax() throws {
+        let templates = ["$0", "[$1]", "$2", "$10", "\\$1", "\\\\$1", "$$1", "$", "$x", "\\n", "中$0😀", ""]
+        for pattern in ["(a)", "(a)|(b)", "a*", "(?=b)", "😀", "\r"] {
+            let regex = try NSRegularExpression(pattern: pattern)
+            for text in ["", "xay", "ab 中文😀ba", "a\r\nb", "😀😀"] {
+                for template in templates {
+                    let expected = regex.stringByReplacingMatches(
+                        in: text, range: NSRange(location: 0, length: text.utf16.count), withTemplate: template
+                    )
+                    XCTAssertEqual(
+                        try RegexTesterLogic.replace(pattern: pattern, text: text, template: template),
+                        expected, "\(pattern) | \(text) | \(template)"
+                    )
+                }
+            }
+        }
+    }
+
+    func testSubstringRejectsOverflowingRange() {
+        XCTAssertNil(RegexTesterLogic.substring(in: "abc", range: NSRange(location: 1, length: Int.max)))
+        XCTAssertEqual(RegexTesterLogic.substring(in: "abc", range: NSRange(location: 3, length: 0)), "")
+    }
 }

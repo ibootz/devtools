@@ -167,4 +167,82 @@ final class TextDiffTests: XCTestCase {
         XCTAssertEqual(TextDiffLogic.splitLines("a\n\n"), ["a", ""])
         XCTAssertEqual(TextDiffLogic.splitLines(""), [])
     }
+
+    // MARK: - 对照 git diff --no-index / patch 的结果
+
+    func testCRLFLinesAreComparedSeparately() {
+        let result = TextDiffLogic.diff(old: "a\r\nb\r\nc\r\n", new: "a\r\nX\r\nc\r\n", granularity: .line)
+        XCTAssertEqual(result.segments, [
+            DiffSegment(operation: .equal, text: "a\r\n"),
+            DiffSegment(operation: .delete, text: "b\r\n"),
+            DiffSegment(operation: .insert, text: "X\r\n"),
+            DiffSegment(operation: .equal, text: "c\r\n"),
+        ])
+        XCTAssertEqual(result.removedCount, 1)
+        XCTAssertEqual(result.addedCount, 1)
+
+        let converted = TextDiffLogic.diff(old: "a\r\nb\r\n", new: "a\nb\n", granularity: .line)
+        XCTAssertEqual(converted.removedCount, 2)
+        XCTAssertEqual(converted.addedCount, 2)
+    }
+
+    func testCanonicallyEquivalentTextsAreNotIdentical() {
+        let composed = "caf\u{E9}\n"
+        let decomposed = "cafe\u{301}\n"
+        for granularity in TextDiffGranularity.allCases {
+            let result = TextDiffLogic.diff(old: composed, new: decomposed, granularity: granularity)
+            XCTAssertFalse(result.isIdentical, granularity.rawValue)
+            XCTAssertEqual(result.removedCount, 1)
+            XCTAssertEqual(result.addedCount, 1)
+            XCTAssertEqual(
+                Array(result.unifiedDiff.utf8),
+                Array("--- Original\n+++ Modified\n@@ -1,1 +1,1 @@\n-\(composed)+\(decomposed)".utf8)
+            )
+        }
+    }
+
+    func testMissingNewlineOnOneSideIsReported() {
+        let marker = "\\ No newline at end of file\n"
+        XCTAssertEqual(
+            TextDiffLogic.unifiedDiff(old: "a\nb", new: "a\nb\n"),
+            "--- Original\n+++ Modified\n@@ -1,2 +1,2 @@\n a\n-b\n\(marker)+b\n"
+        )
+        XCTAssertEqual(
+            TextDiffLogic.unifiedDiff(old: "a\nb\n", new: "a\nb"),
+            "--- Original\n+++ Modified\n@@ -1,2 +1,2 @@\n a\n-b\n+b\n\(marker)"
+        )
+        XCTAssertEqual(
+            TextDiffLogic.unifiedDiff(old: "a\nb", new: "a\nb\nc\n"),
+            "--- Original\n+++ Modified\n@@ -1,2 +1,3 @@\n a\n-b\n\(marker)+b\n+c\n"
+        )
+    }
+
+    /// 编辑量超过最短脚本上限时仍要定位到具体的行与字符，而不是整段替换。
+    func testManyScatteredEditsStayLocalized() {
+        let old = (0..<10_000).map { "row \($0)\n" }
+        let new = old.enumerated().map { $0 % 10 == 5 ? "changed \($0)\n" : $1 }
+
+        let lines = TextDiffLogic.diff(old: old.joined(), new: new.joined(), granularity: .line)
+        XCTAssertEqual(lines.removedCount, 1000)
+        XCTAssertEqual(lines.addedCount, 1000)
+        XCTAssertEqual(lines.segments.count, 3001)
+
+        for granularity in TextDiffGranularity.allCases {
+            let result = TextDiffLogic.diff(old: old.joined(), new: new.joined(), granularity: granularity)
+            XCTAssertEqual(result.segments.filter { $0.operation != .insert }.map(\.text).joined(), old.joined())
+            XCTAssertEqual(result.segments.filter { $0.operation != .delete }.map(\.text).joined(), new.joined())
+            let changed = result.segments.filter { $0.operation == .delete }.reduce(0) { $0 + $1.text.utf8.count }
+            XCTAssertLessThan(changed, 10_000, granularity.rawValue)
+        }
+    }
+
+    /// 毫不相干的大段文本整段替换，不拼凑零星相同的字符。
+    func testUnrelatedLargeTextsAreReplacedAsAWhole() {
+        var rng = LoremIpsumRNG(seed: 1)
+        func random() -> String {
+            String((0..<3000).map { _ in "abcdefgh".randomElement(using: &rng)! })
+        }
+        let result = TextDiffLogic.diff(old: random(), new: random(), granularity: .character)
+        XCTAssertLessThanOrEqual(result.segments.count, 4)
+    }
 }

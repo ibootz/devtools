@@ -136,4 +136,13 @@ final class LineSortDedupeTests: XCTestCase {
         let lines = LineSortDedupeLogic.sortedLines("b\nA\na", options: LineSortOptions(caseSensitive: false, dedupe: true))
         XCTAssertEqual(lines, ["A", "b"])
     }
+
+    /// 忽略大小写排序的期望值取自 Python `sorted(lines, key=lambda s: (s.lower(), s))`。
+    func testCaseInsensitiveOrderMatchesReference() {
+        let result = LineSortDedupeLogic.process(
+            "b\nA\na\nZ\n_\n\nB\n中\né\n10\n9\na",
+            options: LineSortOptions(caseSensitive: false)
+        )
+        XCTAssertEqual(result.text, "\n10\n9\n_\nA\na\na\nB\nb\nZ\né\n中")
+    }
 }

@@ -88,19 +88,13 @@ enum LineSortDedupeLogic {
             lines = unique
         }
 
-        lines.sort { lhs, rhs in
-            var comparison: ComparisonResult
-            if options.caseSensitive {
-                comparison = compareStrings(lhs, rhs)
-            } else {
-                let lowerLHS = lhs.lowercased()
-                let lowerRHS = rhs.lowercased()
-                comparison = compareStrings(lowerLHS, lowerRHS)
-                if comparison == .orderedSame {
-                    comparison = compareStrings(lhs, rhs)
-                }
-            }
-            return comparison == .orderedAscending
+        if options.caseSensitive {
+            lines.sort()
+        } else {
+            lines = lines
+                .map { (key: $0.lowercased(), line: $0) }
+                .sorted { $0 < $1 }
+                .map(\.line)
         }
         if !options.ascending {
             lines.reverse()
@@ -130,10 +124,5 @@ enum LineSortDedupeLogic {
             text.removeLast()
         }
         return text.components(separatedBy: "\n")
-    }
-
-    private static func compareStrings(_ lhs: String, _ rhs: String) -> ComparisonResult {
-        if lhs == rhs { return .orderedSame }
-        return lhs < rhs ? .orderedAscending : .orderedDescending
     }
 }
