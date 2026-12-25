@@ -81,7 +81,7 @@ enum SVGToCSSLogic {
 
     // MARK: - 输入归一化与校验
 
-    /// 校验输入是否为 SVG，并去掉首尾空白与 XML 声明。
+    /// 校验输入是否为 SVG，去掉首尾空白与 XML 声明，并补上缺少的命名空间。
     static func normalize(_ svg: String) throws -> String {
         var text = svg.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else {
@@ -98,7 +98,22 @@ enum SVGToCSSLogic {
         if !root.isSelfClosing, text.range(of: "</svg", options: .caseInsensitive) == nil {
             throw SVGToCSSError.invalidSVG("缺少 </svg> 闭合标签。")
         }
-        return text
+        return addingNamespaces(to: text, root: root)
+    }
+
+    /// 内嵌在网页里的 SVG 可以不写命名空间，作为图片加载时缺了就不显示。
+    private static func addingNamespaces(to svg: String, root: MarkupTagScanner.Tag) -> String {
+        var declarations = ""
+        if root.attribute("xmlns") == nil {
+            declarations += " xmlns=\"http://www.w3.org/2000/svg\""
+        }
+        if root.attribute("xmlns:xlink") == nil, svg.contains("xlink:") {
+            declarations += " xmlns:xlink=\"http://www.w3.org/1999/xlink\""
+        }
+        guard !declarations.isEmpty else { return svg }
+        let bytes = FormatterText.bytes(svg)
+        let position = root.range.lowerBound + "<svg".utf8.count
+        return String(decoding: bytes[..<position], as: UTF8.self) + declarations + String(decoding: bytes[position...], as: UTF8.self)
     }
 
     private static func rootTag(_ svg: String) -> MarkupTagScanner.Tag? {

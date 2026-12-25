@@ -294,8 +294,9 @@ enum CSSStyleEngine {
         var out = ""
         try forEachStatement(input, lineComments: lineComments) { statement, _ in
             switch statement {
-            case .comment:
-                break
+            case .comment(let raw):
+                // `/*! … */` 是要求保留的许可声明
+                if raw.hasPrefix("/*!") { out += raw }
             case .open(let prelude):
                 out += StyleStatementPrinter.print(prelude, isPrelude: true, compact: true) + "{"
             case .declaration(let tokens):

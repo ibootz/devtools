@@ -14,7 +14,7 @@ final class SVGToCSSTests: XCTestCase {
     }
 
     func testBase64Encoding() throws {
-        let svg = "<svg viewBox=\"0 0 10 20\"></svg>"
+        let svg = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 10 20\"></svg>"
         let base64 = Data(svg.utf8).base64EncodedString()
         let expected = "background-image: url(\"data:image/svg+xml;base64,\(base64)\");\nbackground-repeat: no-repeat;\nbackground-size: 10px 20px;"
         let options = SVGToCSSOptions(encoding: .base64)
@@ -22,7 +22,7 @@ final class SVGToCSSTests: XCTestCase {
     }
 
     func testSelectorAndDisabledOptions() throws {
-        let svg = "<svg viewBox=\"0 0 1 1\"></svg>"
+        let svg = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 1 1\"></svg>"
         let options = SVGToCSSOptions(
             encoding: .urlEncoded,
             includeBackgroundRepeat: false,
@@ -31,7 +31,7 @@ final class SVGToCSSTests: XCTestCase {
         )
         let expected = """
         .icon {
-          background-image: url("data:image/svg+xml,%3Csvg%20viewBox=%220%200%201%201%22%3E%3C/svg%3E");
+          background-image: url("data:image/svg+xml,%3Csvg%20xmlns=%22http://www.w3.org/2000/svg%22%20viewBox=%220%200%201%201%22%3E%3C/svg%3E");
         }
         """
         XCTAssertEqual(try SVGToCSSLogic.convert(svg, options: options), expected)
@@ -54,7 +54,7 @@ final class SVGToCSSTests: XCTestCase {
         XCTAssertTrue(output.contains("background-size: 2px 3px;"))
 
         let noSize = try SVGToCSSLogic.convert("<svg><path/></svg>")
-        XCTAssertEqual(noSize, "background-image: url(\"data:image/svg+xml,%3Csvg%3E%3Cpath/%3E%3C/svg%3E\");\nbackground-repeat: no-repeat;")
+        XCTAssertEqual(noSize, "background-image: url(\"data:image/svg+xml,%3Csvg%20xmlns=%22http://www.w3.org/2000/svg%22%3E%3Cpath/%3E%3C/svg%3E\");\nbackground-repeat: no-repeat;")
     }
 
     func testSelfClosingSVGAccepted() throws {
@@ -92,6 +92,16 @@ final class SVGToCSSTests: XCTestCase {
     /// `infpx` 不是合法的 CSS 长度。
     func testSizeMustBeFinite() throws {
         XCTAssertFalse(try SVGToCSSLogic.convert("<svg viewBox=\"0 0 1e400 5\"></svg>").contains("background-size"))
+    }
+
+    /// 作为图片加载的 SVG 缺少命名空间时不显示；补全后的结果要能按 XML 解析。
+    func testMissingNamespacesAreAdded() throws {
+        let complete = "<svg xmlns=\"http://www.w3.org/2000/svg\"/>"
+        XCTAssertEqual(try SVGToCSSLogic.normalize("<svg/>"), complete)
+        XCTAssertEqual(try SVGToCSSLogic.normalize(complete), complete)
+        let linked = try SVGToCSSLogic.normalize("<!-- 图标 --><svg viewBox=\"0 0 1 1\"><use xlink:href=\"#a\"/></svg>")
+        XCTAssertNoThrow(try XMLDocument(xmlString: linked))
+        XCTAssertTrue(linked.contains("xmlns:xlink=\"http://www.w3.org/1999/xlink\""))
     }
 
     func testSVGOnlyInsideCommentIsRejected() {

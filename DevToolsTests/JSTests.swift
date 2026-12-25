@@ -150,4 +150,12 @@ final class JSTests: XCTestCase {
     func testHashbangLineIsPreserved() throws {
         XCTAssertEqual(try JSLogic.beautify("#!/usr/bin/env node\nfoo()"), "#!/usr/bin/env node\nfoo()")
     }
+
+    /// `/*! … */` 是要求保留的许可声明，保留后不能改变前后代码的含义。
+    func testMinifyKeepsLicenseComments() throws {
+        XCTAssertEqual(try JSLogic.minify("/*! MIT */\n/* x */ var a = 1;"), "/*! MIT */\nvar a=1;")
+        XCTAssertEqual(try JSLogic.minify("a / /*! x */ b"), "a/ /*! x */b")
+        XCTAssertEqual(try JSLogic.minify("a /*! x */\nb"), "a/*! x */\nb")
+        XCTAssertEqual(try JSLogic.minify("// 说明\n/*! x */"), "/*! x */\n")
+    }
 }

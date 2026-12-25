@@ -117,4 +117,9 @@ final class CSSTests: XCTestCase {
     func testUnquotedURLIsKeptVerbatim() throws {
         XCTAssertEqual(try CSSLogic.minify("a{background:url(it's.png)}"), "a{background:url(it's.png)}")
     }
+
+    /// `/*! … */` 是要求保留的许可声明。
+    func testMinifyKeepsLicenseComments() throws {
+        XCTAssertEqual(try CSSLogic.minify("/*! MIT */\n/* x */ a { b: c; }"), "/*! MIT */a{b:c}")
+    }
 }

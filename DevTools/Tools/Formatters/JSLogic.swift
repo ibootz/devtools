@@ -2,7 +2,7 @@ import Foundation
 
 /// JavaScript 美化 / 压缩逻辑。
 /// 美化：按块缩进换行，字符串、模板字符串、正则字面量与注释原样保留。
-/// 压缩：保守去掉注释与多余空白。
+/// 压缩：保守去掉注释与多余空白，`/*! … */` 许可声明除外。
 /// 两者都保留自动补分号（ASI）所需的换行。
 enum JSLogic {
 
@@ -31,7 +31,14 @@ enum JSLogic {
                 out.append(0x0A)
                 continue
             }
-            if token.isComment { continue }
+            if token.isComment {
+                guard bytes[token.start..<token.end].starts(with: "/*!".utf8) else { continue }
+                // 紧跟在除号后面会变成 `//` 注释
+                if out.last == UInt8(ascii: "/") { out.append(0x20) }
+                out += bytes[token.start..<token.end]
+                if previous == nil { out.append(0x0A) }
+                continue
+            }
             if let previous {
                 if token.afterNewline, JSSpacing.needsNewline(after: previous, before: token) {
                     out.append(0x0A)
