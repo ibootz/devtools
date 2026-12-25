@@ -4,7 +4,7 @@ DevTools 是一款面向开发者的 macOS 原生工具箱，内置 47 个常用
 
 ## 构建与运行
 
-本机 `xcode-select -p` 指向 CommandLineTools，需要用 Xcode 的开发者目录：
+下面的命令直接使用 Xcode 的开发者目录，`xcode-select -p` 指向 CommandLineTools 时也能构建：
 
 ```sh
 DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer \
@@ -30,9 +30,11 @@ DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer \
 
 ## 安装
 
-需要 macOS 14 或更高版本、Xcode 和 Node.js 18 或更高版本。在仓库目录里运行：
+需要 macOS 14 或更高版本、Xcode 和 Node.js 18 或更高版本。
 
 ```sh
+git clone https://github.com/ibootz/devtools.git
+cd devtools
 npm run setup
 ```
 
@@ -115,3 +117,7 @@ DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer \
   -project DevTools.xcodeproj -scheme DevTools -configuration Debug \
   -derivedDataPath build/DerivedData -destination 'platform=macOS' test
 ```
+
+## 许可证
+
+[MIT](LICENSE)
