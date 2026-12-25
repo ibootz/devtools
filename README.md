@@ -28,6 +28,21 @@ DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer \
 
 也可以直接用 Xcode 打开 `DevTools.xcodeproj` 后 ⌘R / ⌘U。
 
+## 安装
+
+构建正式版，放进「应用程序」，再给命令行建一个链接。更新时重复这几步，先退出正在运行的 DevTools：
+
+```sh
+DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer \
+  /Applications/Xcode.app/Contents/Developer/usr/bin/xcodebuild \
+  -project DevTools.xcodeproj -scheme DevTools -configuration Release \
+  -derivedDataPath build/DerivedData build
+
+rm -rf /Applications/DevTools.app
+ditto build/DerivedData/Build/Products/Release/DevTools.app /Applications/DevTools.app
+ln -sf /Applications/DevTools.app/Contents/MacOS/DevTools ~/.local/bin/devtools
+```
+
 ## 使用
 
 | 快捷键 | 作用 |
@@ -40,12 +55,24 @@ DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer \
 
 上次打开的工具、收藏和折叠的分组会跨启动保留；输入内容不写入磁盘，只在最近用过的 6 个工具之间切换时保留。
 
+## 命令行
+
+`devtools` 与界面共用同一份逻辑，供脚本和 AI agent 调用。内容来自文件、标准输入或 `--text`，结果写到标准输出：
+
+```sh
+devtools sql query.sql
+pbpaste | devtools json2code --lang swift --name User
+devtools cron --text '*/5 9-18 * * 1-5'
+```
+
+`devtools --help` 列出全部命令与选项。命令定义在 `DevTools/App/CommandLineTool.swift`，只收录系统没有现成命令的转换。
+
 ## 目录
 
 | 路径 | 内容 |
 |---|---|
 | `DevTools.xcodeproj/` | 手写工程文件（objectVersion 77，文件夹自动同步，新增文件不用改工程） |
-| `DevTools/App/` | 入口 `DevToolsApp.swift`、主窗口 `ContentView.swift`、侧边栏 `Sidebar.swift` |
+| `DevTools/App/` | 入口 `DevToolsApp.swift`、命令行 `CommandLineTool.swift`、主窗口 `ContentView.swift`、侧边栏 `Sidebar.swift` |
 | `DevTools/Core/` | `Tool` 模型、`ToolRegistry` 注册表与搜索、`ToolLibrary` 收藏与选中状态、`ToolView` 外壳，以及多个工具共用的 `JSONDocument`（JSON 解析与输出）、`Base64Decoding` |
 | `DevTools/Components/` | 共用界面：`Theme` 尺寸与颜色、`CodeTextView` 代码编辑区、`Panels` 与 `Controls` 面板和选项、`TextConversionView` 单输入单输出工具的整页视图 |
 | `DevTools/Services/` | `LicenseService` 预留接口（当前为免费实现） |

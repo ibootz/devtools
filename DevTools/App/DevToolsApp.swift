@@ -1,6 +1,16 @@
 import SwiftUI
 
+/// 同一个可执行文件既是应用也是命令行工具，按启动时的名字区分。
 @main
+enum Launcher {
+    @MainActor
+    static func main() {
+        let name = (CommandLine.arguments.first as NSString?)?.lastPathComponent
+        if name == CommandLineTool.name { CommandLineTool.main() }
+        DevToolsApp.main()
+    }
+}
+
 struct DevToolsApp: App {
     var body: some Scene {
         WindowGroup {
