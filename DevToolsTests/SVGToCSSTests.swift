@@ -81,4 +81,22 @@ final class SVGToCSSTests: XCTestCase {
             }
         }
     }
+
+    /// 尺寸只看根元素：注释、子元素与同名后缀的属性都不算。
+    func testSizeComesFromRootElement() throws {
+        XCTAssertFalse(try SVGToCSSLogic.convert("<svg><rect width=\"5\" height=\"6\"/></svg>").contains("background-size"))
+        XCTAssertTrue(try SVGToCSSLogic.convert("<!-- viewBox=\"0 0 1 1\" --><svg viewBox=\"0 0 24 24\"></svg>").hasSuffix("background-size: 24px 24px;"))
+        XCTAssertTrue(try SVGToCSSLogic.convert("<svg data-viewBox=\"0 0 1 1\" viewBox=\"0 0 2 3\"></svg>").hasSuffix("background-size: 2px 3px;"))
+    }
+
+    /// `infpx` 不是合法的 CSS 长度。
+    func testSizeMustBeFinite() throws {
+        XCTAssertFalse(try SVGToCSSLogic.convert("<svg viewBox=\"0 0 1e400 5\"></svg>").contains("background-size"))
+    }
+
+    func testSVGOnlyInsideCommentIsRejected() {
+        XCTAssertThrowsError(try SVGToCSSLogic.convert("<!-- <svg></svg> --><div/>")) { error in
+            XCTAssertEqual(error as? SVGToCSSError, .invalidSVG("未找到 <svg> 标签。"))
+        }
+    }
 }

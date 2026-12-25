@@ -15,13 +15,14 @@ enum ERBLogic {
 
     // MARK: - ERB 标签分类
 
-    /// 把 `<% ... %>` 原始文本剥成 Ruby 代码（去掉标记、裁剪符、首尾空白）。
+    /// 把 `<% ... %>` 原始文本剥成 Ruby 代码（去掉标记、裁剪符、首尾空白与开头的注释行）。
+    /// 只有 `<%#` 是 ERB 注释，返回 `#`；`<%` 换行后的 `#` 是 Ruby 注释，后面还有代码。
     static func strippedCode(_ raw: String) -> String {
+        if raw.hasPrefix("<%#") { return "#" }
         var body = raw
         if body.hasPrefix("<%") { body.removeFirst(2) }
         if body.hasSuffix("%>") { body.removeLast(2) }
         body = body.trimmingCharacters(in: .whitespacesAndNewlines)
-        if body.hasPrefix("#") { return "#" }
         if body.hasPrefix("-") {
             body.removeFirst()
             body = body.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -33,6 +34,10 @@ enum ERBLogic {
         if body.hasSuffix("-") {
             body.removeLast()
             body = body.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        while body.hasPrefix("#") {
+            guard let lineBreak = body.firstIndex(where: { $0.isNewline }) else { return "" }
+            body = body[lineBreak...].trimmingCharacters(in: .whitespacesAndNewlines)
         }
         return body
     }
@@ -58,13 +63,13 @@ enum ERBLogic {
         default:
             break
         }
-        if code.range(of: #"\bdo(\s*\|[^|]*\|)?\s*$"#, options: .regularExpression) != nil {
+        if code.range(of: #"\bdo(\s*\|[^|]*\|)?\s*(#[^\n{]*)?$"#, options: .regularExpression) != nil {
             return .opener
         }
         return .neutral
     }
 
-    private static func leadingIdentifier(_ code: String) -> String {
+    static func leadingIdentifier(_ code: String) -> String {
         var result = ""
         for ch in code {
             if ch.isLetter || ch == "_" {

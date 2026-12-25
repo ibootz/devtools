@@ -107,4 +107,14 @@ final class CSSTests: XCTestCase {
             XCTAssertEqual(error as? FormatterError, .malformed("字符串未闭合"))
         }
     }
+
+    /// 自定义属性的值可以是 `{…}`，后面的分号不能丢。
+    func testCustomPropertyBlocksKeepSemicolons() throws {
+        XCTAssertEqual(try CSSLogic.minify(":root{--x:{a:b};--y:1}"), ":root{--x:{a:b};--y:1}")
+    }
+
+    /// 无引号 url 里的撇号是地址的一部分。
+    func testUnquotedURLIsKeptVerbatim() throws {
+        XCTAssertEqual(try CSSLogic.minify("a{background:url(it's.png)}"), "a{background:url(it's.png)}")
+    }
 }

@@ -154,4 +154,71 @@ final class SQLTests: XCTestCase {
             XCTAssertEqual(error as? FormatterError, .malformed("块注释未闭合（缺少 */）"))
         }
     }
+
+    func testImplicitJoinAliasIsNotDuplicated() throws {
+        XCTAssertEqual(
+            try SQLLogic.beautify("select 1 from a join b on a.id = b.id"),
+            "SELECT\n  1\nFROM\n  a\n  JOIN b ON a.id = b.id"
+        )
+    }
+
+    /// 提示注释位于关键字之间时不能丢。
+    func testCommentsInsidePhrasesAreKept() throws {
+        XCTAssertEqual(
+            try SQLLogic.beautify("select /*+ hint */ distinct a from t"),
+            "SELECT\n  /*+ hint */ DISTINCT a\nFROM\n  t"
+        )
+    }
+
+    /// `#` 注释到行尾为止，换行丢了会把后面的语句一起注释掉。
+    func testHashCommentEndsAtLineBreak() throws {
+        XCTAssertEqual(try SQLLogic.minify("# c\nselect 1"), "# c\nselect 1")
+    }
+
+    /// PostgreSQL 的 `$tag$ … $tag$` 是字符串，内容原样保留。
+    func testDollarQuotedStrings() throws {
+        XCTAssertEqual(try SQLLogic.minify("select $q$it's  a$q$"), "select $q$it's  a$q$")
+        XCTAssertEqual(try SQLLogic.minify("select $$ a  b $$"), "select $$ a  b $$")
+    }
+
+    /// 标准 SQL 里 `'\\'` 是只含一个反斜杠的字符串。
+    func testBackslashIsOrdinaryCharacterInStandardStrings() throws {
+        XCTAssertEqual(
+            try SQLLogic.minify("select * from t where a like 'x' escape '\\'"),
+            "select *from t where a like 'x' escape '\\'"
+        )
+    }
+
+    /// `E'…'`、`N'…'`、`x'…'` 的前缀与引号之间不能有空格。
+    func testStringPrefixesStayAttached() throws {
+        XCTAssertEqual(try SQLLogic.minify("select E'a\\n', N'b', x'0F'"), "select E'a\\n',N'b',x'0F'")
+    }
+
+    /// `- -1` 去掉空格会变成 `--` 注释。
+    func testDoubleMinusIsNotTurnedIntoComment() throws {
+        XCTAssertEqual(try SQLLogic.beautify("select - - b"), "SELECT\n  - -b")
+    }
+
+    func testMultiCharacterOperatorsStayTogether() throws {
+        XCTAssertEqual(
+            try SQLLogic.beautify("select a #>> b, a <@ b, a !~* b, a << 1, a == b"),
+            "SELECT\n  a #>> b,\n  a <@ b,\n  a !~* b,\n  a << 1,\n  a == b"
+        )
+    }
+
+    /// MyBatis、模板与驱动的占位符不能拆开。
+    func testPlaceholdersStayTogether() throws {
+        XCTAssertEqual(
+            try SQLLogic.beautify("select * from t where a = #{x} and b = ${y} and c = %(z)s and d = %s"),
+            "SELECT\n  *\nFROM\n  t\nWHERE\n  a = #{x}\n  AND b = ${y}\n  AND c = %(z)s\n  AND d = %s"
+        )
+    }
+
+    /// 限定名里的关键字是标识符，标识符可能区分大小写。
+    func testQualifiedNamesKeepCase() throws {
+        XCTAssertEqual(
+            try SQLLogic.beautify("select t.date, t.order from db.values t"),
+            "SELECT\n  t.date,\n  t.order\nFROM\n  db.values t"
+        )
+    }
 }

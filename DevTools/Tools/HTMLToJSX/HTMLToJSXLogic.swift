@@ -28,318 +28,483 @@ enum HTMLToJSXError: LocalizedError, Equatable {
     }
 }
 
-// MARK: - 内部 AST
+// MARK: - 打印
 
-private enum HTMLNode {
-    case element(HTMLTag)
-    case text(String)
-    case comment(String)
-}
+private struct JSXPrinter {
 
-private struct HTMLTag {
-    var name: String
-    var attributes: [HTMLAttribute]
-    var children: [HTMLNode]
-    var selfClosing: Bool
-}
-
-private struct HTMLAttribute {
-    var name: String
-    var value: String?
-}
-
-// MARK: - 解析器
-
-private struct HTMLParser {
-    let chars: [Character]
-    var pos = 0
-
-    /// HTML 空元素（void elements），JSX 中必须自闭合。
-    static let voidElements: Set<String> = [
-        "area", "base", "br", "col", "embed", "hr", "img", "input",
-        "link", "meta", "param", "source", "track", "wbr",
-    ]
-
-    /// 内容按原始文本处理、不解析内部标签的元素。
-    static let rawTextElements: Set<String> = ["script", "style", "textarea", "title"]
-
-    init(chars: [Character]) {
-        self.chars = chars
+    /// 空白在当前位置的作用，规则同 CSS 的空白折叠。
+    private enum Flow {
+        /// 行首或块边界，空白不显示。
+        case edge
+        /// 前面刚输出过空白，再来的空白并入其中。
+        case space
+        case content
     }
 
-    mutating func parse() throws -> [HTMLNode] {
-        var roots: [HTMLNode] = []
-        var stack: [HTMLTag] = []
+    private let bytes: [UInt8]
+    private let items: [HTMLItem]
+    private let tags: [HTMLTag]
+    private let rootHasText: Bool
+    /// 某项之后、下一个块边界之前是否还有行内内容。
+    private let isFollowedByContent: [Bool]
 
-        while pos < chars.count {
-            let ch = chars[pos]
-            if ch == "<" {
-                if matches("<!--") {
-                    let comment = readComment()
-                    append(.comment(comment), roots: &roots, stack: &stack)
-                    continue
-                }
-                if matches("<![CDATA[") {
-                    let text = readCDATA()
-                    append(.text(text), roots: &roots, stack: &stack)
-                    continue
-                }
-                if matches("<!") || matches("<?") {
-                    skipDeclaration()
-                    continue
-                }
-                if matches("</") {
-                    try readClosingTag(roots: &roots, stack: &stack)
-                    continue
-                }
-                if pos + 1 < chars.count, chars[pos + 1].isLetter {
-                    let tag = try readStartTag()
-                    let lower = tag.name.lowercased()
-                    if tag.selfClosing || Self.voidElements.contains(lower) {
-                        append(.element(tag), roots: &roots, stack: &stack)
-                    } else if Self.rawTextElements.contains(lower) {
-                        let finished = readRawTextElement(tag)
-                        append(.element(finished), roots: &roots, stack: &stack)
-                    } else {
-                        stack.append(tag)
-                    }
-                    continue
-                }
-            }
-            let text = readText()
-            if !text.isEmpty {
-                append(.text(text), roots: &roots, stack: &stack)
+    private var out: FormatterOutput
+    private var flow = Flow.edge
+    /// 大于 0 时整棵子树排在同一行，值为子树内未闭合的层数。
+    private var inlineDepth = 0
+    /// 大于 0 时位于 `pre` 内，空白逐字保留。
+    private var preformattedDepth = 0
+    /// 根层级的上一项是行内内容。
+    private var previousRootIsInline = false
+    private var depth = 0
+
+    init(_ parser: HTMLParser, indent: String) {
+        bytes = parser.bytes
+        items = parser.items
+        tags = parser.tags
+        rootHasText = parser.rootHasText
+        isFollowedByContent = JSXPrinter.contentAhead(parser)
+        out = FormatterOutput(unit: indent, capacity: parser.bytes.count + parser.bytes.count / 4)
+    }
+
+    mutating func run() -> String {
+        for (index, item) in items.enumerated() {
+            switch item.kind {
+            case .text, .cdata: printText(item, at: index)
+            case .comment:
+                beginChild(isInline: previousRootIsInline)
+                out.write(text: JSXPrinter.comment(String(decoding: bytes[item.range], as: UTF8.self)))
+            case .void:
+                beginChild(isInline: isInline(item.tag))
+                writeOpening(item.tag)
+                out.write(" />")
+                passed(item.tag, isEmpty: true)
+            case .raw:
+                beginChild(isInline: isInline(item.tag))
+                printRaw(item)
+                passed(item.tag, isEmpty: true)
+            case .open: printOpen(item)
+            case .close: printClose(item)
             }
         }
-
-        // 未闭合的标签在输入结束时自动闭合
-        while let child = stack.popLast() {
-            if stack.isEmpty {
-                roots.append(.element(child))
-            } else {
-                stack[stack.count - 1].children.append(.element(child))
-            }
-        }
-        return roots
+        return out.finish()
     }
 
-    // MARK: 基础工具
+    // MARK: 元素的显示方式
 
-    private mutating func append(_ node: HTMLNode, roots: inout [HTMLNode], stack: inout [HTMLTag]) {
-        if stack.isEmpty {
-            roots.append(node)
-        } else {
-            stack[stack.count - 1].children.append(node)
-        }
+    private func isInline(_ tag: Int) -> Bool { JSXPrinter.isInline(tags[tag]) }
+
+    private static func isInline(_ tag: HTMLTag) -> Bool {
+        tag.isComponent || !MarkupTokenizer.blockElements.contains(tag.lower)
     }
 
-    private func matches(_ literal: String) -> Bool {
-        let target = Array(literal)
-        guard pos + target.count <= chars.count else { return false }
-        for offset in 0..<target.count where chars[pos + offset] != target[offset] {
-            return false
-        }
-        return true
+    private static func isTransparent(_ tag: HTMLTag) -> Bool {
+        !tag.isComponent && HTMLElementTable.transparent.contains(tag.lower)
     }
 
-    private mutating func skipWhitespace() {
-        while pos < chars.count, chars[pos].isWhitespace {
-            pos += 1
-        }
+    /// 对外是行内内容、内部自成一块。
+    private static func isInlineBlock(_ tag: HTMLTag) -> Bool {
+        !tag.isComponent && MarkupTokenizer.inlineBlockElements.contains(tag.lower)
     }
 
-    static func isTagNameChar(_ c: Character) -> Bool {
-        c.isLetter || c.isNumber || c == "-" || c == ":" || c == "_" || c == "."
-    }
-
-    // MARK: 各类片段
-
-    private mutating func readComment() -> String {
-        pos += 4 // <!--
-        var content = ""
-        while pos < chars.count {
-            if matches("-->") {
-                pos += 3
-                return content
-            }
-            content.append(chars[pos])
-            pos += 1
-        }
-        return content
-    }
-
-    private mutating func readCDATA() -> String {
-        pos += 9 // <![CDATA[
-        var content = ""
-        while pos < chars.count {
-            if matches("]]>") {
-                pos += 3
-                return content
-            }
-            content.append(chars[pos])
-            pos += 1
-        }
-        return content
-    }
-
-    private mutating func skipDeclaration() {
-        while pos < chars.count {
-            let c = chars[pos]
-            pos += 1
-            if c == ">" { return }
-        }
-    }
-
-    private mutating func readText() -> String {
-        var out = ""
-        while pos < chars.count {
-            let c = chars[pos]
-            if c == "<" && isMarkupStart(at: pos) {
-                break
-            }
-            out.append(c)
-            pos += 1
-        }
-        return out
-    }
-
-    private func isMarkupStart(at index: Int) -> Bool {
-        guard index + 1 < chars.count else { return false }
-        let next = chars[index + 1]
-        if next == "/" || next == "!" || next == "?" { return true }
-        return next.isLetter
-    }
-
-    private mutating func readStartTag() throws -> HTMLTag {
-        let start = pos
-        pos += 1 // <
-        var name = ""
-        while pos < chars.count, Self.isTagNameChar(chars[pos]) {
-            name.append(chars[pos])
-            pos += 1
-        }
-        var attrs: [HTMLAttribute] = []
-        var selfClosing = false
-
-        while true {
-            skipWhitespace()
-            guard pos < chars.count else {
-                throw HTMLToJSXError.malformedTag(position: start)
-            }
-            let c = chars[pos]
-            if c == ">" {
-                pos += 1
-                break
-            }
-            if c == "/" {
-                if pos + 1 < chars.count, chars[pos + 1] == ">" {
-                    pos += 2
-                    selfClosing = true
-                    break
-                }
-                pos += 1
-                continue
-            }
-            // 属性名
-            let nameStart = pos
-            while pos < chars.count {
-                let cc = chars[pos]
-                if cc.isWhitespace || cc == "=" || cc == ">" || cc == "/" { break }
-                pos += 1
-            }
-            guard pos > nameStart else {
-                throw HTMLToJSXError.malformedTag(position: start)
-            }
-            let attrName = String(chars[nameStart..<pos])
-            skipWhitespace()
-
-            var value: String?
-            if pos < chars.count, chars[pos] == "=" {
-                pos += 1
-                skipWhitespace()
-                guard pos < chars.count else {
-                    throw HTMLToJSXError.malformedTag(position: start)
-                }
-                let quote = chars[pos]
-                if quote == "\"" || quote == "'" {
-                    pos += 1
-                    let valueStart = pos
-                    while pos < chars.count, chars[pos] != quote {
-                        pos += 1
-                    }
-                    guard pos < chars.count else {
-                        throw HTMLToJSXError.malformedTag(position: start)
-                    }
-                    value = String(chars[valueStart..<pos])
-                    pos += 1
+    private static func contentAhead(_ parser: HTMLParser) -> [Bool] {
+        var result = [Bool](repeating: false, count: parser.items.count)
+        var hasContent = false
+        for index in parser.items.indices.reversed() {
+            result[index] = hasContent
+            let item = parser.items[index]
+            switch item.kind {
+            case .comment: break
+            case .text, .cdata:
+                if parser.bytes[item.range].contains(where: { !$0.isMarkupSpace }) { hasContent = true }
+            case .open, .close, .void, .raw:
+                let tag = parser.tags[item.tag]
+                if isTransparent(tag) { continue }
+                if !isInline(tag) {
+                    hasContent = false
+                } else if item.kind == .close {
+                    if isInlineBlock(tag) { hasContent = false }
                 } else {
-                    let valueStart = pos
-                    while pos < chars.count, !chars[pos].isWhitespace, chars[pos] != ">" {
-                        pos += 1
-                    }
-                    value = String(chars[valueStart..<pos])
+                    hasContent = true
                 }
             }
-            attrs.append(HTMLAttribute(name: attrName, value: value))
         }
-        return HTMLTag(name: name, attributes: attrs, children: [], selfClosing: selfClosing)
+        return result
     }
 
-    private mutating func readClosingTag(roots: inout [HTMLNode], stack: inout [HTMLTag]) throws {
-        let start = pos
-        pos += 2 // </
-        skipWhitespace()
-        var name = ""
-        while pos < chars.count, Self.isTagNameChar(chars[pos]) {
-            name.append(chars[pos])
-            pos += 1
+    /// 越过一个元素的边界后更新空白状态。
+    private mutating func passed(_ tag: Int, isEmpty: Bool) {
+        if JSXPrinter.isTransparent(tags[tag]) { return }
+        flow = isInline(tag) ? .content : .edge
+    }
+
+    // MARK: 换行
+
+    /// 开始输出一个子节点；父元素逐行排列子节点时先换行。
+    private mutating func beginChild(isInline: Bool) {
+        defer { if depth == 0 { previousRootIsInline = isInline } }
+        guard inlineDepth == 0, preformattedDepth == 0 else { return }
+        if depth == 0, rootHasText, isInline, previousRootIsInline { return }
+        out.newline()
+    }
+
+    private mutating func printOpen(_ item: HTMLItem) {
+        let tag = tags[item.tag]
+        let inline = isInline(item.tag)
+        beginChild(isInline: inline)
+        writeOpening(item.tag)
+        out.write(">")
+
+        let sharesRootLine = depth == 0 && rootHasText && inline
+        depth += 1
+        if preformattedDepth > 0 || (!tag.isComponent && tag.lower == "pre") {
+            preformattedDepth += 1
+        } else if inlineDepth > 0 || tag.hasText || !tag.hasContent || sharesRootLine {
+            inlineDepth += 1
+        } else {
+            out.indent += 1
         }
-        skipWhitespace()
-        guard !name.isEmpty, pos < chars.count, chars[pos] == ">" else {
-            throw HTMLToJSXError.malformedTag(position: start)
+        if JSXPrinter.isTransparent(tag) { return }
+        if !inline || JSXPrinter.isInlineBlock(tag) { flow = .edge }
+    }
+
+    private mutating func printClose(_ item: HTMLItem) {
+        depth -= 1
+        if preformattedDepth > 0 {
+            preformattedDepth -= 1
+        } else if inlineDepth > 0 {
+            inlineDepth -= 1
+        } else {
+            out.indent -= 1
+            out.newline()
         }
-        pos += 1
-        let lower = name.lowercased()
-        if Self.voidElements.contains(lower) {
+        out.write("</")
+        out.write(text: tags[item.tag].name)
+        out.write(">")
+        let tag = tags[item.tag]
+        if JSXPrinter.isTransparent(tag) { return }
+        if !isInline(item.tag) {
+            flow = .edge
+        } else if flow == .edge || JSXPrinter.isInlineBlock(tag) {
+            flow = .content
+        }
+    }
+
+    // MARK: 文字
+
+    private mutating func printText(_ item: HTMLItem, at index: Int) {
+        let source = bytes[item.range]
+        if preformattedDepth > 0 {
+            printPreformatted(item, at: index)
             return
         }
-        guard let index = stack.lastIndex(where: { $0.name.lowercased() == lower }) else {
-            throw HTMLToJSXError.unexpectedClosingTag(name)
+        if source.allSatisfy({ $0.isMarkupSpace }) {
+            guard flow == .content, isFollowedByContent[index] else { return }
+            flow = .space
+            if inlineDepth > 0 || (depth == 0 && rootHasText) {
+                out.write(" ")
+            } else {
+                // JSX 丢弃含换行的空白，元素之间会显示的空格要写成表达式。
+                out.write("{\" \"}")
+            }
+            return
         }
-        while stack.count > index + 1 {
-            let child = stack.removeLast()
-            stack[stack.count - 1].children.append(.element(child))
-        }
-        let closed = stack.removeLast()
-        if stack.isEmpty {
-            roots.append(.element(closed))
-        } else {
-            stack[stack.count - 1].children.append(.element(closed))
+
+        beginChild(isInline: true)
+        var start = source.startIndex
+        while start < source.endIndex {
+            if source[start].isMarkupSpace {
+                var end = start
+                while end < source.endIndex, source[end].isMarkupSpace { end += 1 }
+                if flow == .content, end < source.endIndex || isFollowedByContent[index] {
+                    out.write(" ")
+                    flow = .space
+                }
+                start = end
+            } else {
+                var end = start
+                while end < source.endIndex, !source[end].isMarkupSpace { end += 1 }
+                writeEscaped(source[start..<end], isCDATA: item.kind == .cdata)
+                flow = .content
+                start = end
+            }
         }
     }
 
-    private mutating func readRawTextElement(_ tag: HTMLTag) -> HTMLTag {
-        let closing = "</" + tag.name.lowercased()
-        let restStart = pos
-        let rest = String(chars[restStart...])
-        var contentEnd = chars.count
-        var afterClose = chars.count
-        if let range = rest.range(of: closing, options: [.caseInsensitive]) {
-            let offset = rest.distance(from: rest.startIndex, to: range.lowerBound)
-            contentEnd = restStart + offset
-            var p = contentEnd + closing.count
-            while p < chars.count, chars[p] != ">" {
-                p += 1
+    /// JSX 会删去文字中的换行与行首缩进，`pre` 里含换行的文字改用字符串表达式。
+    private mutating func printPreformatted(_ item: HTMLItem, at index: Int) {
+        flow = .content
+        var source = bytes[item.range]
+        if index > 0, items[index - 1].kind == .open { source = JSXPrinter.droppingFirstLineBreak(source) }
+        if source.contains(where: { $0.isLineBreak || $0 == 0x09 }) {
+            let text = String(decoding: source, as: UTF8.self)
+            out.write("{")
+            out.write(text: HTMLToJSXLogic.jsString(
+                item.kind == .cdata ? JSXPrinter.unifyingLineBreaks(text) : JSXPrinter.decoded(text)))
+            out.write("}")
+        } else {
+            writeEscaped(source, isCDATA: item.kind == .cdata)
+        }
+    }
+
+    /// `pre` 与 `textarea` 开标签后的第一个换行不属于内容（HTML 标准 §13.1.2.5）。
+    private static func droppingFirstLineBreak(_ source: ArraySlice<UInt8>) -> ArraySlice<UInt8> {
+        if source.first == 0x0A { return source.dropFirst() }
+        guard source.first == 0x0D else { return source }
+        return source.dropFirst(source.dropFirst().first == 0x0A ? 2 : 1)
+    }
+
+    private static func unifyingLineBreaks(_ text: String) -> String {
+        text.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
+    }
+
+    private static func decoded(_ text: String) -> String {
+        let terminated = terminatingEntities(Array(unifyingLineBreaks(text).utf8)[...], inAttribute: false)
+        return HTMLEncodeLogic.decode(String(decoding: terminated, as: UTF8.self))
+    }
+
+    private mutating func writeEscaped(_ source: ArraySlice<UInt8>, isCDATA: Bool) {
+        let source = isCDATA ? source : JSXPrinter.terminatingEntities(source, inAttribute: false)
+        var start = source.startIndex
+        for index in source.indices {
+            let replacement: StaticString
+            switch source[index] {
+            case UInt8(ascii: "<"): replacement = "&lt;"
+            case UInt8(ascii: ">"): replacement = "&gt;"
+            case UInt8(ascii: "{"): replacement = "&#123;"
+            case UInt8(ascii: "}"): replacement = "&#125;"
+            case UInt8(ascii: "&") where isCDATA: replacement = "&amp;"
+            default: continue
             }
-            afterClose = min(p + 1, chars.count)
+            if start < index { out.write(source[start..<index]) }
+            out.write(replacement)
+            start = index + 1
         }
-        let content = String(chars[restStart..<contentEnd])
-        pos = afterClose
-        var finished = tag
-        if !content.isEmpty {
-            finished.children = [.text(content)]
+        if start < source.endIndex { out.write(source[start...]) }
+    }
+
+    /// HTML 允许省略分号的命名实体，即 Latin-1 范围内的那些。
+    private static let entitiesWithoutSemicolon: Set<String> = {
+        var names: Set<String> = ["AMP", "LT", "GT", "QUOT", "COPY", "REG"]
+        for (name, value) in HTMLEncodeLogic.namedEntities where name != "apos" {
+            if let scalar = value.unicodeScalars.first, scalar.value <= 0xFF { names.insert(name) }
         }
-        return finished
+        return names
+    }()
+
+    /// HTML 把 `&#128;`～`&#159;` 按 Windows-1252 解释，JSX 则当成不可见的控制字符。
+    private static func windows1252Character(_ body: ArraySlice<UInt8>) -> String? {
+        let digits = String(decoding: body.dropFirst(), as: UTF8.self).lowercased()
+        let value = digits.hasPrefix("x") ? UInt32(digits.dropFirst(), radix: 16) : UInt32(digits)
+        guard let value, (0x80...0x9F).contains(value) else { return nil }
+        return String(data: Data([UInt8(value)]), encoding: .windowsCP1252)
+    }
+
+    /// 给省略了分号的实体补上分号，JSX 只认带分号的写法。
+    private static func terminatingEntities(_ source: ArraySlice<UInt8>, inAttribute: Bool) -> ArraySlice<UInt8> {
+        guard source.contains(UInt8(ascii: "&")) else { return source }
+        var result: [UInt8] = []
+        result.reserveCapacity(source.count + 8)
+        var index = source.startIndex
+        while index < source.endIndex {
+            guard source[index] == UInt8(ascii: "&") else {
+                result.append(source[index])
+                index += 1
+                continue
+            }
+            let nameStart = index + 1
+            var end = nameStart
+            let isNumeric = nameStart < source.endIndex && source[nameStart] == UInt8(ascii: "#")
+            if isNumeric { end += 1 }
+            while end < source.endIndex, source[end].isASCIILetter || source[end].isASCIIDigit { end += 1 }
+            let isTerminated = end < source.endIndex && source[end] == UInt8(ascii: ";")
+            var length = isTerminated ? nil : isNumeric ? numericLength(source[nameStart..<end])
+                : namedLength(source[nameStart..<end])
+            if !isNumeric, inAttribute, let found = length,
+               nameStart + found < end || (end < source.endIndex && source[end] == UInt8(ascii: "=")) {
+                length = nil
+            }
+            let bodyEnd = length.map { nameStart + $0 } ?? end
+            if isNumeric, isTerminated || length != nil, let character = windows1252Character(source[nameStart..<bodyEnd]) {
+                result.append(contentsOf: character.utf8)
+                index = isTerminated ? end + 1 : bodyEnd
+                continue
+            }
+            result.append(contentsOf: source[index..<(length.map { nameStart + $0 } ?? end)])
+            if let length {
+                result.append(UInt8(ascii: ";"))
+                index = nameStart + length
+            } else {
+                index = end
+            }
+        }
+        return result[...]
+    }
+
+    private static func namedLength(_ body: ArraySlice<UInt8>) -> Int? {
+        for length in stride(from: min(6, body.count), to: 1, by: -1)
+        where entitiesWithoutSemicolon.contains(String(decoding: body.prefix(length), as: UTF8.self)) {
+            return length
+        }
+        return nil
+    }
+
+    private static func numericLength(_ body: ArraySlice<UInt8>) -> Int? {
+        let digits = body.dropFirst()
+        let isHex = digits.first.map { $0 | 0x20 == UInt8(ascii: "x") } == true
+        let count = (isHex ? digits.dropFirst() : digits).prefix { byte in
+            byte.isASCIIDigit || (isHex && (UInt8(ascii: "a")...UInt8(ascii: "f")).contains(byte | 0x20))
+        }.count
+        return count == 0 ? nil : count + (isHex ? 2 : 1)
+    }
+
+    // MARK: 原始文本元素
+
+    private mutating func printRaw(_ item: HTMLItem) {
+        let tag = tags[item.tag]
+        let content = tag.lower == "textarea" ? JSXPrinter.droppingFirstLineBreak(bytes[item.range]) : bytes[item.range]
+        let isBlank = content.allSatisfy { $0.isMarkupSpace }
+        writeOpening(item.tag, textareaContent: tag.lower == "textarea" && !content.isEmpty ? content : nil)
+
+        switch tag.lower {
+        case "script", "style":
+            guard !isBlank else { break }
+            // React 会转义写在子节点里的代码，服务端渲染后 `>`、`&` 就变了样。
+            out.write(" dangerouslySetInnerHTML={{ __html: ")
+            let code = String(decoding: content, as: UTF8.self)
+            out.write(text: content.contains { $0.isLineBreak }
+                ? JSXPrinter.templateLiteral(code) : HTMLToJSXLogic.jsString(code))
+            out.write(" }} />")
+            return
+        case "textarea":
+            guard content.isEmpty else {
+                out.write(" />")
+                return
+            }
+        case "title":
+            out.write(">")
+            let text = FormatterText.trimmed(content)
+            for (index, word) in text.split(whereSeparator: { $0.isMarkupSpace }).enumerated() {
+                if index > 0 { out.write(" ") }
+                writeEscaped(word, isCDATA: false)
+            }
+            writeClosing(tag)
+            return
+        default:
+            guard !isBlank else { break }
+            out.write(">{")
+            out.write(text: HTMLToJSXLogic.jsString(JSXPrinter.unifyingLineBreaks(String(decoding: content, as: UTF8.self))))
+            out.write("}</")
+            out.write(text: tag.name)
+            out.write(">")
+            return
+        }
+        out.write(">")
+        writeClosing(tag)
+    }
+
+    private mutating func writeClosing(_ tag: HTMLTag) {
+        out.write("</")
+        out.write(text: tag.name)
+        out.write(">")
+    }
+
+    private static func templateLiteral(_ text: String) -> String {
+        "`" + text.replacingOccurrences(of: "\\", with: "\\\\")
+            .replacingOccurrences(of: "`", with: "\\`")
+            .replacingOccurrences(of: "${", with: "\\${") + "`"
+    }
+
+    private static func comment(_ raw: String) -> String {
+        let text = raw
+            .replacingOccurrences(of: "*/", with: "* /")
+            .split(whereSeparator: { $0.isNewline })
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+            .joined(separator: " ")
+        return text.isEmpty ? "{/* */}" : "{/* \(text) */}"
+    }
+
+    // MARK: 属性
+
+    /// 写出 `<name` 与全部属性，不含结尾的 `>`。
+    private mutating func writeOpening(_ index: Int, textareaContent: ArraySlice<UInt8>? = nil) {
+        let tag = tags[index]
+        out.write("<")
+        out.write(text: tag.name)
+        for attribute in tag.attributes {
+            out.write(" ")
+            out.write(text: JSXPrinter.render(attribute, of: tag))
+        }
+        if let textareaContent {
+            let text = JSXPrinter.unifyingLineBreaks(String(decoding: textareaContent, as: UTF8.self))
+            out.write(" defaultValue=\"")
+            out.write(text: JSXPrinter.escapedAttributeValue(text, isAttribute: false))
+            out.write("\"")
+        }
+    }
+
+    private static func render(_ attribute: HTMLAttribute, of tag: HTMLTag) -> String {
+        let lower = attribute.name.lowercased()
+        if lower == "style" {
+            // 先解码再拆声明，否则实体里的 `;` 会被当成声明分隔符
+            let body = HTMLToJSXLogic.styleObject(HTMLEncodeLogic.decode(attribute.value ?? ""))
+            return body.isEmpty ? "style={{}}" : "style={{ \(body) }}"
+        }
+
+        let isEvent = lower.hasPrefix("on")
+        let name = tag.isCustomElement && !isEvent
+            ? attribute.name : formControlName(lower, of: tag) ?? HTMLToJSXLogic.mapAttributeName(attribute.name)
+        guard isValidName(name) else {
+            // `@click`、`v-on:click` 这类名称不能直接写成 JSX 属性。
+            let value = attribute.value.map { HTMLEncodeLogic.decode($0) } ?? ""
+            return "{...{ \(HTMLToJSXLogic.jsString(name)): \(HTMLToJSXLogic.jsString(value)) }}"
+        }
+        if !tag.isCustomElement {
+            if HTMLToJSXLogic.booleanAttributes.contains(lower) { return name }
+            if HTMLToJSXLogic.booleanValueAttributes.contains(lower), let value = attribute.value {
+                switch value.trimmingCharacters(in: .whitespaces).lowercased() {
+                case "true": return "\(name)={true}"
+                case "false": return "\(name)={false}"
+                default: break
+                }
+            }
+        }
+        guard let value = attribute.value else {
+            // 省略值等于空字符串；JSX 里省略值表示 true，React 会忽略取 true 的普通属性。
+            let isShorthand = tag.isComponent || (!tag.isCustomElement && (lower == "download" || lower == "capture"))
+            return isShorthand ? name : "\(name)=\"\""
+        }
+        return "\(name)=\"\(escapedAttributeValue(value, isAttribute: true))\""
+    }
+
+    /// 只读初始值：React 中 `value` 与 `checked` 会锁定控件，HTML 属性的含义对应 `defaultValue`、`defaultChecked`。
+    private static func formControlName(_ attribute: String, of tag: HTMLTag) -> String? {
+        guard !tag.isComponent, tag.lower == "input", attribute == "value" || attribute == "checked" else { return nil }
+        if attribute == "checked" { return "defaultChecked" }
+        let type = tag.attributes.first { $0.name.lowercased() == "type" }?.value?.lowercased() ?? "text"
+        return ["button", "checkbox", "hidden", "image", "radio", "reset", "submit"].contains(type) ? nil : "defaultValue"
+    }
+
+    private static func isValidName(_ name: String) -> Bool {
+        guard let first = name.unicodeScalars.first, first.properties.isIDStart || first == "_" || first == "$" else {
+            return false
+        }
+        return name.unicodeScalars.allSatisfy { $0.properties.isIDContinue || $0 == "$" || $0 == "-" }
+    }
+
+    private static func escapedAttributeValue(_ value: String, isAttribute: Bool) -> String {
+        let source = Array(unifyingLineBreaks(value).utf8)[...]
+        var result: [UInt8] = []
+        result.reserveCapacity(source.count)
+        for byte in terminatingEntities(source, inAttribute: isAttribute) {
+            switch byte {
+            case UInt8(ascii: "\""): result.append(contentsOf: "&quot;".utf8)
+            case 0x0A: result.append(contentsOf: "&#10;".utf8)
+            default: result.append(byte)
+            }
+        }
+        return String(decoding: result, as: UTF8.self)
     }
 }
 
@@ -352,394 +517,179 @@ enum HTMLToJSXLogic {
         guard !html.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             throw HTMLToJSXError.emptyInput
         }
-        var parser = HTMLParser(chars: Array(html))
-        let nodes = try parser.parse()
-        let meaningful = nodes.filter { !isWhitespaceOnly($0) }
-        guard !meaningful.isEmpty else { return "" }
-        return meaningful
-            .map { renderBlock($0, level: 0, indent: options.indent) }
-            .joined(separator: "\n")
+        var parser = HTMLParser(html)
+        try parser.parse()
+        var printer = JSXPrinter(parser, indent: options.indent)
+        return printer.run()
     }
 
     // MARK: 属性映射表
 
-    private static let attributeMap: [String: String] = [
-        "class": "className",
-        "for": "htmlFor",
-        "tabindex": "tabIndex",
-        "readonly": "readOnly",
-        "maxlength": "maxLength",
-        "minlength": "minLength",
-        "colspan": "colSpan",
-        "rowspan": "rowSpan",
-        "contenteditable": "contentEditable",
-        "crossorigin": "crossOrigin",
-        "autocomplete": "autoComplete",
-        "autofocus": "autoFocus",
-        "autoplay": "autoPlay",
-        "srcset": "srcSet",
-        "datetime": "dateTime",
-        "enctype": "encType",
-        "formaction": "formAction",
-        "formenctype": "formEncType",
-        "formmethod": "formMethod",
-        "formnovalidate": "formNoValidate",
-        "formtarget": "formTarget",
-        "novalidate": "noValidate",
-        "spellcheck": "spellCheck",
-        "srcdoc": "srcDoc",
-        "usemap": "useMap",
-        "accesskey": "accessKey",
-        "allowfullscreen": "allowFullScreen",
-        "frameborder": "frameBorder",
-        "marginheight": "marginHeight",
-        "marginwidth": "marginWidth",
-        "cellpadding": "cellPadding",
-        "cellspacing": "cellSpacing",
-        "charset": "charSet",
-        "http-equiv": "httpEquiv",
-        "accept-charset": "acceptCharset",
-        "itemscope": "itemScope",
-        "itemtype": "itemType",
-        "itemprop": "itemProp",
-        "itemid": "itemID",
-        "itemref": "itemRef",
-        "xlink:href": "xlinkHref",
-        "xml:lang": "xmlLang",
-        "xml:space": "xmlSpace",
-        "viewbox": "viewBox",
-        "preserveaspectratio": "preserveAspectRatio",
-        "stroke-width": "strokeWidth",
-        "stroke-linecap": "strokeLinecap",
-        "stroke-linejoin": "strokeLinejoin",
-        "stroke-dasharray": "strokeDasharray",
-        "stroke-dashoffset": "strokeDashoffset",
-        "stroke-miterlimit": "strokeMiterlimit",
-        "stroke-opacity": "strokeOpacity",
-        "fill-rule": "fillRule",
-        "fill-opacity": "fillOpacity",
-        "clip-path": "clipPath",
-        "clip-rule": "clipRule",
-        "stop-color": "stopColor",
-        "stop-opacity": "stopOpacity",
-        "text-anchor": "textAnchor",
-        "dominant-baseline": "dominantBaseline",
-        "font-family": "fontFamily",
-        "font-size": "fontSize",
-        "font-weight": "fontWeight",
-        "font-style": "fontStyle",
-        // 事件
-        "onclick": "onClick",
-        "ondblclick": "onDoubleClick",
-        "onchange": "onChange",
-        "oninput": "onInput",
-        "onsubmit": "onSubmit",
-        "onreset": "onReset",
-        "onfocus": "onFocus",
-        "onblur": "onBlur",
-        "onkeydown": "onKeyDown",
-        "onkeyup": "onKeyUp",
-        "onkeypress": "onKeyPress",
-        "onmousedown": "onMouseDown",
-        "onmouseup": "onMouseUp",
-        "onmousemove": "onMouseMove",
-        "onmouseover": "onMouseOver",
-        "onmouseout": "onMouseOut",
-        "onmouseenter": "onMouseEnter",
-        "onmouseleave": "onMouseLeave",
-        "onscroll": "onScroll",
-        "onload": "onLoad",
-        "onerror": "onError",
-        "oncontextmenu": "onContextMenu",
-        "onwheel": "onWheel",
-        "ondrop": "onDrop",
-        "ondragover": "onDragOver",
-        "ondragenter": "onDragEnter",
-        "ondragleave": "onDragLeave",
-        "ondragend": "onDragEnd",
-        "ontouchstart": "onTouchStart",
-        "ontouchmove": "onTouchMove",
-        "ontouchend": "onTouchEnd",
-        "onpointerdown": "onPointerDown",
-        "onpointerup": "onPointerUp",
-        "onpointermove": "onPointerMove",
-        "oncopy": "onCopy",
-        "oncut": "onCut",
-        "onpaste": "onPaste",
-        "onplay": "onPlay",
-        "onpause": "onPause",
-        "onended": "onEnded",
-    ]
+    /// 小写的 HTML / SVG 属性名 → React 属性名，取自 react-dom 19 的 `possibleStandardNames` 与事件列表。
+    private static let attributeMap: [String: String] = {
+        var map = [
+            "class": "className", "for": "htmlFor", "accept-charset": "acceptCharset", "http-equiv": "httpEquiv",
+            "panose-1": "panose1", "ondblclick": "onDoubleClick", "onfocusin": "onFocus", "onfocusout": "onBlur"
+        ]
+        for name in camelCaseNames.split(separator: " ") { map[name.lowercased()] = String(name) }
+        for name in hyphenatedNames.split(separator: " ") { map[String(name)] = camelized(String(name)) }
+        for name in eventNames.split(separator: " ") { map["on" + name.lowercased()] = "on" + name }
+        return map
+    }()
 
-    /// HTML 布尔属性：存在即为 true，JSX 中输出简写形式。
-    private static let booleanAttributes: Set<String> = [
-        "disabled", "checked", "readonly", "selected", "autofocus", "required", "hidden",
-        "multiple", "open", "reversed", "novalidate", "controls", "autoplay", "loop",
-        "muted", "playsinline", "defer", "async", "ismap", "default", "allowfullscreen",
-        "itemscope", "nomodule", "formnovalidate", "inert",
+    private static let camelCaseNames = """
+        accessKey allowFullScreen autoCapitalize autoComplete autoCorrect autoFocus autoPlay autoSave cellPadding \
+        cellSpacing charSet classID colSpan contentEditable contextMenu controlsList crossOrigin dateTime \
+        disablePictureInPicture disableRemotePlayback encType enterKeyHint fetchPriority formMethod formAction \
+        formEncType formNoValidate formTarget frameBorder hrefLang imageSizes imageSrcSet inputMode itemID itemProp \
+        itemRef itemScope itemType keyParams keyType marginWidth marginHeight maxLength mediaGroup minLength noModule \
+        noValidate playsInline radioGroup readOnly referrerPolicy rowSpan spellCheck srcDoc srcLang srcSet tabIndex \
+        useMap allowReorder attributeName attributeType autoReverse baseFrequency baseProfile calcMode clipPathUnits \
+        contentScriptType contentStyleType diffuseConstant edgeMode externalResourcesRequired filterRes filterUnits \
+        glyphRef gradientTransform gradientUnits kernelMatrix kernelUnitLength keyPoints keySplines keyTimes \
+        lengthAdjust limitingConeAngle markerHeight markerUnits markerWidth maskContentUnits maskType maskUnits \
+        numOctaves pathLength patternContentUnits patternTransform patternUnits pointsAtX pointsAtY pointsAtZ \
+        popoverTarget popoverTargetAction preserveAlpha preserveAspectRatio primitiveUnits refX refY repeatCount \
+        repeatDur requiredExtensions requiredFeatures specularConstant specularExponent spreadMethod startOffset \
+        stdDeviation stitchTiles surfaceScale systemLanguage tableValues targetX targetY textLength viewBox viewTarget \
+        xChannelSelector yChannelSelector zoomAndPan
+        """
+
+    private static let hyphenatedNames = """
+        accent-height alignment-baseline arabic-form baseline-shift cap-height clip-path clip-rule \
+        color-interpolation color-interpolation-filters color-profile color-rendering dominant-baseline \
+        enable-background fill-opacity fill-rule flood-opacity flood-color font-family font-size font-size-adjust \
+        font-stretch font-style font-variant font-weight glyph-name glyph-orientation-horizontal \
+        glyph-orientation-vertical horiz-adv-x horiz-origin-x image-rendering letter-spacing lighting-color \
+        marker-end marker-mid marker-start overline-position overline-thickness paint-order pointer-events \
+        rendering-intent shape-rendering stop-color stop-opacity strikethrough-position strikethrough-thickness \
+        stroke-dasharray stroke-dashoffset stroke-linecap stroke-linejoin stroke-miterlimit stroke-width \
+        stroke-opacity text-anchor text-decoration text-rendering transform-origin underline-position \
+        underline-thickness unicode-bidi unicode-range units-per-em v-alphabetic vector-effect vert-adv-y \
+        vert-origin-x vert-origin-y v-hanging v-ideographic v-mathematical word-spacing writing-mode x-height \
+        xlink:actuate xlink:arcrole xlink:href xlink:role xlink:show xlink:title xlink:type xml:base xml:lang \
+        xml:space xmlns:xlink
+        """
+
+    private static let eventNames = """
+        Abort AnimationEnd AnimationIteration AnimationStart AuxClick BeforeInput BeforeToggle Blur Cancel CanPlay \
+        CanPlayThrough Change Click Close CompositionEnd CompositionStart CompositionUpdate ContextMenu Copy Cut Drag \
+        DragEnd DragEnter DragExit DragLeave DragOver DragStart Drop DurationChange Emptied Encrypted Ended Error \
+        Focus GotPointerCapture Input Invalid KeyDown KeyPress KeyUp Load LoadedData LoadedMetadata LoadStart \
+        LostPointerCapture MouseDown MouseEnter MouseLeave MouseMove MouseOut MouseOver MouseUp Paste Pause Play \
+        Playing PointerCancel PointerDown PointerEnter PointerLeave PointerMove PointerOut PointerOver PointerUp \
+        Progress RateChange Reset Resize Scroll ScrollEnd Seeked Seeking Select Stalled Submit Suspend TimeUpdate \
+        Toggle TouchCancel TouchEnd TouchMove TouchStart TransitionCancel TransitionEnd TransitionRun TransitionStart \
+        VolumeChange Waiting Wheel
+        """
+
+    /// React 按布尔处理的属性：存在即为 true，JSX 中输出简写形式。
+    fileprivate static let booleanAttributes: Set<String> = [
+        "allowfullscreen", "async", "autofocus", "autoplay", "checked", "controls", "default", "defer", "disabled",
+        "disablepictureinpicture", "disableremoteplayback", "formnovalidate", "hidden", "inert", "itemscope", "loop",
+        "multiple", "muted", "nomodule", "novalidate", "open", "playsinline", "readonly", "required", "reversed",
+        "scoped", "selected"
     ]
 
     /// 值可为 "true"/"false" 的属性：在 JSX 中转换为布尔表达式。
-    private static let booleanValueAttributes: Set<String> = [
-        "contenteditable", "draggable", "spellcheck", "translate",
-    ]
+    fileprivate static let booleanValueAttributes: Set<String> = ["contenteditable", "draggable", "spellcheck"]
 
     // MARK: 命名转换
 
-    /// 把 HTML 属性名映射为 JSX 属性名。
+    /// 把 HTML 属性名映射为 JSX 属性名。React 不认识的名称会原样写进 DOM，不能改动。
     static func mapAttributeName(_ name: String) -> String {
-        let lower = name.lowercased()
-        if lower.hasPrefix("data-") || lower.hasPrefix("aria-") {
-            return name
-        }
-        if let mapped = attributeMap[lower] {
-            return mapped
-        }
-        if name.contains("-") || name.contains(":") {
-            return camelize(name)
-        }
-        return name
+        attributeMap[name.lowercased()] ?? name
     }
 
-    private static func camelize(_ name: String) -> String {
-        let parts = name.split(whereSeparator: { $0 == "-" || $0 == ":" }).map(String.init)
+    private static func camelized(_ name: String) -> String {
+        let parts = name.split(whereSeparator: { $0 == "-" || $0 == ":" })
         guard let first = parts.first else { return name }
-        var result = first
-        for part in parts.dropFirst() where !part.isEmpty {
-            result += part.prefix(1).uppercased() + part.dropFirst()
-        }
-        return result
-    }
-
-    // MARK: 渲染
-
-    private static func isWhitespaceOnly(_ node: HTMLNode) -> Bool {
-        if case .text(let text) = node {
-            return text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        }
-        return false
-    }
-
-    private static func renderBlock(_ node: HTMLNode, level: Int, indent: String) -> String {
-        let pad = String(repeating: indent, count: level)
-        switch node {
-        case .text(let text):
-            let trimmed = escapeText(normalizeInlineText(text)).trimmingCharacters(in: .whitespaces)
-            return pad + trimmed
-        case .comment(let comment):
-            return pad + renderComment(comment)
-        case .element(let tag):
-            let attrs = renderAttributes(tag.attributes)
-            let open = "<\(tag.name)\(attrs)"
-            let isVoid = tag.selfClosing || HTMLParser.voidElements.contains(tag.name.lowercased())
-            let meaningful = tag.children.filter { !isWhitespaceOnly($0) }
-            if isVoid {
-                return pad + open + " />"
-            }
-            if meaningful.isEmpty {
-                return pad + open + "></\(tag.name)>"
-            }
-            let hasText = meaningful.contains { node in
-                if case .text = node { return true }
-                return false
-            }
-            if hasText {
-                return pad + renderInlineElement(tag)
-            }
-            let inner = meaningful
-                .map { renderBlock($0, level: level + 1, indent: indent) }
-                .joined(separator: "\n")
-            return pad + open + ">\n" + inner + "\n" + pad + "</\(tag.name)>"
-        }
-    }
-
-    private static func renderInline(_ node: HTMLNode) -> String {
-        switch node {
-        case .text(let text):
-            return escapeText(normalizeInlineText(text))
-        case .comment(let comment):
-            return renderComment(comment)
-        case .element(let tag):
-            return renderInlineElement(tag)
-        }
-    }
-
-    private static func renderInlineElement(_ tag: HTMLTag) -> String {
-        let attrs = renderAttributes(tag.attributes)
-        let isVoid = tag.selfClosing || HTMLParser.voidElements.contains(tag.name.lowercased())
-        if isVoid {
-            return "<\(tag.name)\(attrs) />"
-        }
-        let innerRaw = tag.children.map { renderInline($0) }.joined()
-        let inner = innerRaw.trimmingCharacters(in: .whitespaces)
-        return "<\(tag.name)\(attrs)>\(inner)</\(tag.name)>"
-    }
-
-    private static func normalizeInlineText(_ text: String) -> String {
-        var out = ""
-        var lastWasSpace = false
-        for ch in text {
-            if ch.isWhitespace {
-                if !lastWasSpace {
-                    out.append(" ")
-                }
-                lastWasSpace = true
-            } else {
-                out.append(ch)
-                lastWasSpace = false
-            }
-        }
-        return out
-    }
-
-    private static func escapeText(_ text: String) -> String {
-        var out = ""
-        for ch in text {
-            switch ch {
-            case "<": out += "&lt;"
-            case "{": out += "&#123;"
-            case "}": out += "&#125;"
-            default: out.append(ch)
-            }
-        }
-        return out
-    }
-
-    private static func renderComment(_ raw: String) -> String {
-        let text = raw
-            .replacingOccurrences(of: "*/", with: "* /")
-            .split(whereSeparator: { $0.isNewline })
-            .map { $0.trimmingCharacters(in: .whitespaces) }
-            .filter { !$0.isEmpty }
-            .joined(separator: " ")
-        return text.isEmpty ? "{/* */}" : "{/* \(text) */}"
-    }
-
-    // MARK: 属性渲染
-
-    private static func renderAttributes(_ attrs: [HTMLAttribute]) -> String {
-        guard !attrs.isEmpty else { return "" }
-        return " " + attrs.map(renderAttribute).joined(separator: " ")
-    }
-
-    private static func renderAttribute(_ attr: HTMLAttribute) -> String {
-        let lower = attr.name.lowercased()
-        let mapped = mapAttributeName(attr.name)
-
-        if lower == "style" {
-            // 先解码再拆声明，否则实体里的 `;` 会被当成声明分隔符
-            let body = styleObject(HTMLEncodeLogic.decode(attr.value ?? ""))
-            return body.isEmpty ? "style={{}}" : "style={{ \(body) }}"
-        }
-        if booleanAttributes.contains(lower) {
-            return mapped
-        }
-        if booleanValueAttributes.contains(lower), let value = attr.value {
-            let trimmed = value.trimmingCharacters(in: .whitespaces).lowercased()
-            if trimmed == "true" { return "\(mapped)={true}" }
-            if trimmed == "false" { return "\(mapped)={false}" }
-        }
-        guard let value = attr.value else {
-            return mapped
-        }
-        return "\(mapped)=\"\(escapeAttributeValue(value))\""
-    }
-
-    private static func escapeAttributeValue(_ value: String) -> String {
-        var out = ""
-        for ch in value {
-            switch ch {
-            case "\"": out += "&quot;"
-            case "\n": out += "&#10;"
-            case "\r": break
-            default: out.append(ch)
-            }
-        }
-        return out
+        return parts.dropFirst().reduce(into: String(first)) { $0 += $1.prefix(1).uppercased() + $1.dropFirst() }
     }
 
     // MARK: style → JSX 对象
 
     /// 把 CSS 内联样式文本转换为 JSX 对象字面量内部的声明列表。
     static func styleObject(_ css: String) -> String {
-        var declarations: [String] = []
-        var current = ""
-        var depth = 0
-        var quote: Character?
-        for ch in css {
-            if let q = quote {
-                current.append(ch)
-                if ch == q { quote = nil }
-                continue
-            }
-            if ch == "\"" || ch == "'" {
-                quote = ch
-                current.append(ch)
-                continue
-            }
-            if ch == "(" {
-                depth += 1
-                current.append(ch)
-                continue
-            }
-            if ch == ")" {
-                depth = max(0, depth - 1)
-                current.append(ch)
-                continue
-            }
-            if ch == ";" && depth == 0 {
-                declarations.append(current)
-                current = ""
-            } else {
-                current.append(ch)
-            }
-        }
-        if !current.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            declarations.append(current)
-        }
-
+        let source = FormatterText.bytes(css)
         var pairs: [String] = []
-        for declaration in declarations {
-            guard let colon = declaration.firstIndex(of: ":") else { continue }
-            let property = declaration[..<colon].trimmingCharacters(in: .whitespacesAndNewlines)
-            let value = declaration[declaration.index(after: colon)...].trimmingCharacters(in: .whitespacesAndNewlines)
-            if property.isEmpty || value.isEmpty { continue }
+        var current: [UInt8] = []
+        var colon: Int?
+        var depth = 0
+        var quote: UInt8?
+
+        func finishDeclaration() {
+            defer {
+                current.removeAll(keepingCapacity: true)
+                colon = nil
+            }
+            guard let colon else { return }
+            let property = String(decoding: FormatterText.trimmed(current[..<colon]), as: UTF8.self)
+            let value = String(decoding: FormatterText.trimmed(current[(colon + 1)...]), as: UTF8.self)
+            if property.isEmpty || value.isEmpty { return }
             pairs.append("\(reactStyleKey(property)): \(jsString(value))")
         }
+
+        var index = 0
+        while index < source.count {
+            let byte = source[index]
+            if byte == UInt8(ascii: "\\"), index + 1 < source.count {
+                current.append(byte)
+                current.append(source[index + 1])
+                index += 2
+                continue
+            }
+            if let open = quote {
+                if byte == open { quote = nil }
+            } else if byte == UInt8(ascii: "/"), index + 1 < source.count, source[index + 1] == UInt8(ascii: "*"), depth == 0 {
+                index = FormatterText.find("*/", in: source, from: index + 2).map { $0 + 2 } ?? source.count
+                current.append(0x20)
+                continue
+            } else {
+                switch byte {
+                case UInt8(ascii: "\""), UInt8(ascii: "'"): quote = byte
+                case UInt8(ascii: "("): depth += 1
+                case UInt8(ascii: ")"): depth = max(0, depth - 1)
+                case UInt8(ascii: ":") where colon == nil: colon = current.count
+                case UInt8(ascii: ";") where depth == 0:
+                    finishDeclaration()
+                    index += 1
+                    continue
+                default: break
+                }
+            }
+            current.append(byte)
+            index += 1
+        }
+        finishDeclaration()
         return pairs.joined(separator: ", ")
     }
 
     private static func reactStyleKey(_ property: String) -> String {
-        if property.hasPrefix("--") {
-            return jsString(property)
-        }
+        if property.hasPrefix("--") { return jsString(property) }
         let lower = property.lowercased()
-        let prefixes: [(String, String)] = [
-            ("-webkit-", "Webkit"),
-            ("-moz-", "Moz"),
-            ("-ms-", "ms"),
-            ("-o-", "O"),
-        ]
-        for (prefix, replacement) in prefixes where lower.hasPrefix(prefix) {
-            let rest = camelize(String(property.dropFirst(prefix.count)))
-            guard let first = rest.first else { return replacement }
-            return replacement + String(first).uppercased() + rest.dropFirst()
+        var key = camelized(lower)
+        if lower.hasPrefix("-"), !lower.hasPrefix("-ms-") {
+            key = key.prefix(1).uppercased() + key.dropFirst()
         }
-        return camelize(property)
+        let isIdentifier = key.utf8.allSatisfy { $0.isASCIILetter || $0.isASCIIDigit } && key.utf8.first?.isASCIIDigit == false
+        return isIdentifier ? key : jsString(key)
     }
 
     static func jsString(_ value: String) -> String {
-        var out = "\""
-        for ch in value {
-            switch ch {
-            case "\\": out += "\\\\"
-            case "\"": out += "\\\""
-            case "\n": out += "\\n"
-            case "\r": out += "\\r"
-            case "\t": out += "\\t"
-            default: out.append(ch)
+        var out: [UInt8] = [UInt8(ascii: "\"")]
+        out.reserveCapacity(value.utf8.count + 2)
+        for byte in value.utf8 {
+            switch byte {
+            case UInt8(ascii: "\\"): out.append(contentsOf: "\\\\".utf8)
+            case UInt8(ascii: "\""): out.append(contentsOf: "\\\"".utf8)
+            case 0x0A: out.append(contentsOf: "\\n".utf8)
+            case 0x0D: out.append(contentsOf: "\\r".utf8)
+            case 0x09: out.append(contentsOf: "\\t".utf8)
+            default: out.append(byte)
             }
         }
-        return out + "\""
+        out.append(UInt8(ascii: "\""))
+        return String(decoding: out, as: UTF8.self)
     }
 }

@@ -92,55 +92,74 @@ enum SVGToCSSLogic {
                 text = String(text[range.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
             }
         }
-        guard text.range(of: "<svg", options: .caseInsensitive) != nil else {
+        guard let root = rootTag(text) else {
             throw SVGToCSSError.invalidSVG("未找到 <svg> 标签。")
         }
-        let hasClosing = text.range(of: "</svg>", options: .caseInsensitive) != nil
-        if !hasClosing {
-            let selfClosed = text.range(of: #"<svg\b[^>]*/>"#, options: [.regularExpression, .caseInsensitive]) != nil
-            if !selfClosed {
-                throw SVGToCSSError.invalidSVG("缺少 </svg> 闭合标签。")
-            }
+        if !root.isSelfClosing, text.range(of: "</svg", options: .caseInsensitive) == nil {
+            throw SVGToCSSError.invalidSVG("缺少 </svg> 闭合标签。")
         }
         return text
+    }
+
+    private static func rootTag(_ svg: String) -> MarkupTagScanner.Tag? {
+        var scanner = MarkupTagScanner(FormatterText.bytes(svg), isHTML: false)
+        while let tag = scanner.next() {
+            if tag.name == "svg" { return tag }
+        }
+        return nil
     }
 
     // MARK: - 编码
 
     /// 生成可安全放入 CSS `url("...")` 的 SVG URL 编码文本。
     static func urlEncode(_ svg: String) -> String {
-        let allowed = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~!$&'()*+,;=:@/?[]")
-        var out = ""
-        for scalar in svg.unicodeScalars {
-            if allowed.contains(scalar) {
-                out.unicodeScalars.append(scalar)
+        let hex = Array("0123456789ABCDEF".utf8)
+        var out: [UInt8] = []
+        out.reserveCapacity(svg.utf8.count * 3 / 2)
+        for byte in svg.utf8 {
+            if isURLSafe(byte) {
+                out.append(byte)
             } else {
-                for byte in String(scalar).utf8 {
-                    out += String(format: "%%%02X", byte)
-                }
+                out.append(UInt8(ascii: "%"))
+                out.append(hex[Int(byte >> 4)])
+                out.append(hex[Int(byte & 0x0F)])
             }
         }
-        return out
+        return String(decoding: out, as: UTF8.self)
+    }
+
+    private static func isURLSafe(_ byte: UInt8) -> Bool {
+        if byte.isASCIILetter || byte.isASCIIDigit { return true }
+        switch byte {
+        case UInt8(ascii: "-"), UInt8(ascii: "."), UInt8(ascii: "_"), UInt8(ascii: "~"), UInt8(ascii: "!"), UInt8(ascii: "$"),
+             UInt8(ascii: "&"), UInt8(ascii: "'"), UInt8(ascii: "("), UInt8(ascii: ")"), UInt8(ascii: "*"), UInt8(ascii: "+"),
+             UInt8(ascii: ","), UInt8(ascii: ";"), UInt8(ascii: "="), UInt8(ascii: ":"), UInt8(ascii: "@"), UInt8(ascii: "/"),
+             UInt8(ascii: "?"), UInt8(ascii: "["), UInt8(ascii: "]"):
+            return true
+        default:
+            return false
+        }
     }
 
     // MARK: - 尺寸提取
 
-    /// 从 `viewBox` 提取宽高；没有 viewBox 时退回 `width` / `height` 属性。
+    /// 从 `<svg>` 的 `viewBox` 提取宽高；没有 viewBox 时退回它的 `width` / `height` 属性。
     static func viewBoxSize(_ svg: String) -> (width: Double, height: Double)? {
-        if let match = firstCapture(pattern: #"viewBox\s*=\s*["']([^"']*)["']"#, in: svg) {
-            let parts = match
+        guard let root = rootTag(svg) else { return nil }
+        if let viewBox = root.attribute("viewbox") {
+            let parts = viewBox
                 .split(whereSeparator: { $0.isWhitespace || $0 == "," })
                 .compactMap { Double($0) }
             if parts.count >= 4 {
                 let width = parts[2]
                 let height = parts[3]
-                if width > 0, height > 0 {
+                if width > 0, height > 0, width.isFinite, height.isFinite {
                     return (width, height)
                 }
             }
         }
-        let width = lengthAttribute("width", in: svg)
-        let height = lengthAttribute("height", in: svg)
+        let width = root.attribute("width").flatMap(pixelLength)
+        let height = root.attribute("height").flatMap(pixelLength)
         if let width, let height, width > 0, height > 0 {
             return (width, height)
         }
@@ -154,21 +173,11 @@ enum SVGToCSSLogic {
         return String(value)
     }
 
-    private static func lengthAttribute(_ name: String, in svg: String) -> Double? {
-        let pattern = "(?<![-a-zA-Z0-9])" + name + #"\s*=\s*["']\s*([0-9]+(?:\.[0-9]+)?)\s*(?:px)?\s*["']"#
-        guard let raw = firstCapture(pattern: pattern, in: svg) else { return nil }
-        return Double(raw)
-    }
-
-    private static func firstCapture(pattern: String, in text: String) -> String? {
-        guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else {
-            return nil
-        }
-        let range = NSRange(text.startIndex..., in: text)
-        guard let match = regex.firstMatch(in: text, range: range), match.numberOfRanges > 1,
-              let captured = Range(match.range(at: 1), in: text) else {
-            return nil
-        }
-        return String(text[captured])
+    /// 只认纯数字与 `px`，其余单位（如 `%`、`em`）换算不出像素。
+    private static func pixelLength(_ value: String) -> Double? {
+        var digits = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        if digits.lowercased().hasSuffix("px") { digits = digits.dropLast(2).trimmingCharacters(in: .whitespaces) }
+        guard digits.utf8.allSatisfy({ $0.isASCIIDigit || $0 == UInt8(ascii: ".") }) else { return nil }
+        return Double(digits)
     }
 }

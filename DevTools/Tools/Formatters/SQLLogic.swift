@@ -1,182 +1,5 @@
 import Foundation
 
-enum SQLTokenKind: Equatable {
-    case word
-    case number
-    case string
-    case quotedIdentifier
-    case lineComment
-    case blockComment
-    case punctuator
-    case operatorSymbol
-}
-
-struct SQLToken: Equatable {
-    let kind: SQLTokenKind
-    let text: String
-}
-
-/// SQL 词法分析器：字符串、反引号标识符、注释、数字、关键字/标识符、运算符。
-struct SQLTokenizer {
-    let chars: [Character]
-    var i: Int = 0
-
-    init(_ input: String) {
-        self.chars = Array(input)
-    }
-
-    private var n: Int { chars.count }
-
-    private func isIdentStart(_ c: Character) -> Bool {
-        c.isLetter || c == "_"
-    }
-
-    private func isIdentPart(_ c: Character) -> Bool {
-        c.isLetter || c.isNumber || c == "_" || c == "$"
-    }
-
-    private func matchesExact(_ target: String, at idx: Int) -> Bool {
-        let arr = Array(target)
-        guard idx + arr.count <= n else { return false }
-        for k in 0..<arr.count where chars[idx + k] != arr[k] {
-            return false
-        }
-        return true
-    }
-
-    mutating func tokenize() throws -> [SQLToken] {
-        var tokens: [SQLToken] = []
-        while i < n {
-            let c = chars[i]
-            if c.isWhitespace {
-                i += 1
-                continue
-            }
-            if c == "-", i + 1 < n, chars[i + 1] == "-" {
-                let start = i
-                while i < n, !chars[i].isNewline { i += 1 }
-                tokens.append(SQLToken(kind: .lineComment, text: String(chars[start..<i])))
-                continue
-            }
-            if c == "/", i + 1 < n, chars[i + 1] == "*" {
-                let start = i
-                i += 2
-                var closed = false
-                while i < n {
-                    if chars[i] == "*", i + 1 < n, chars[i + 1] == "/" {
-                        i += 2
-                        closed = true
-                        break
-                    }
-                    i += 1
-                }
-                guard closed else {
-                    throw FormatterError.malformed("块注释未闭合（缺少 */）")
-                }
-                tokens.append(SQLToken(kind: .blockComment, text: String(chars[start..<i])))
-                continue
-            }
-            if c == "'" || c == "\"" {
-                tokens.append(SQLToken(kind: .string, text: try scanQuoted(quote: c, doubledEscape: true)))
-                continue
-            }
-            if c == "`" {
-                tokens.append(SQLToken(kind: .quotedIdentifier, text: try scanQuoted(quote: c, doubledEscape: true)))
-                continue
-            }
-            if c == ":", i + 1 < n, isIdentStart(chars[i + 1]) {
-                let start = i
-                i += 2
-                while i < n, isIdentPart(chars[i]) { i += 1 }
-                tokens.append(SQLToken(kind: .word, text: String(chars[start..<i])))
-                continue
-            }
-            if c == "@" {
-                let start = i
-                i += 1
-                if i < n, chars[i] == "@" { i += 1 }
-                while i < n, isIdentPart(chars[i]) { i += 1 }
-                tokens.append(SQLToken(kind: .word, text: String(chars[start..<i])))
-                continue
-            }
-            if c == "$", i + 1 < n, chars[i + 1].isNumber {
-                let start = i
-                i += 2
-                while i < n, chars[i].isNumber { i += 1 }
-                tokens.append(SQLToken(kind: .word, text: String(chars[start..<i])))
-                continue
-            }
-            if c.isNumber {
-                let start = i
-                while i < n, chars[i].isNumber || chars[i] == "." || chars[i] == "x" || chars[i] == "X"
-                    || ("a"..."f").contains(chars[i]) || ("A"..."F").contains(chars[i]) {
-                    i += 1
-                }
-                tokens.append(SQLToken(kind: .number, text: String(chars[start..<i])))
-                continue
-            }
-            if isIdentStart(c) {
-                let start = i
-                i += 1
-                while i < n, isIdentPart(chars[i]) { i += 1 }
-                tokens.append(SQLToken(kind: .word, text: String(chars[start..<i])))
-                continue
-            }
-            if c == "?" {
-                tokens.append(SQLToken(kind: .word, text: "?"))
-                i += 1
-                continue
-            }
-            if c == "(" || c == ")" || c == "," || c == ";" || c == "." || c == "[" || c == "]" {
-                tokens.append(SQLToken(kind: .punctuator, text: String(c)))
-                i += 1
-                continue
-            }
-            let multi = ["<=>", "->>", "<=", ">=", "<>", "!=", "||", "::", "->", ":=", "!<", "!>"]
-            var matched: String?
-            for op in multi where matchesExact(op, at: i) {
-                matched = op
-                break
-            }
-            if let op = matched {
-                tokens.append(SQLToken(kind: .operatorSymbol, text: op))
-                i += op.count
-                continue
-            }
-            if "=<>+-*/%&|^~!:".contains(c) {
-                tokens.append(SQLToken(kind: .operatorSymbol, text: String(c)))
-                i += 1
-                continue
-            }
-            tokens.append(SQLToken(kind: .word, text: String(c)))
-            i += 1
-        }
-        return tokens
-    }
-
-    private mutating func scanQuoted(quote: Character, doubledEscape: Bool) throws -> String {
-        let start = i
-        i += 1
-        while i < n {
-            let c = chars[i]
-            if c == "\\" {
-                i += 2
-                continue
-            }
-            if c == quote {
-                if doubledEscape, i + 1 < n, chars[i + 1] == quote {
-                    i += 2
-                    continue
-                }
-                i += 1
-                return String(chars[start..<i])
-            }
-            i += 1
-        }
-        throw FormatterError.malformed("字符串未闭合")
-    }
-}
-
 /// SQL 关键字集合。
 enum SQLKeyword {
     static let all: Set<String> = [
@@ -233,589 +56,104 @@ enum SQLKeyword {
 /// 压缩：去多余空白与换行，保留字符串与注释。
 enum SQLLogic {
 
-    enum Clause {
-        case none, select, from, whereClause, groupBy, having, orderBy, limit, offset, union,
-             insert, values, update, set, delete, returning, join, on,
-             createTable, createTableColumns, other
-    }
-
-    struct SavedState {
-        let baseIndent: Int
-        let clause: Clause
-        let clauseParenDepth: Int
-        let currentIndent: Int
-    }
-
-    enum ParenKind {
-        case normal
-        case subquery(SavedState)
-        case createTable(SavedState)
-    }
-
-    static let commaBreakClauses: Set<Clause> = [
-        .select, .from, .groupBy, .orderBy, .set, .values, .returning, .createTableColumns
-    ]
-
-    static let andOrBreakClauses: Set<Clause> = [.whereClause, .having, .on, .join]
-
-    static let joinWords: Set<String> = ["LEFT", "RIGHT", "INNER", "OUTER", "FULL", "CROSS", "NATURAL", "JOIN"]
-
-    // MARK: - Beautify
-
     static func beautify(_ input: String, options: FormatterOptions = FormatterOptions()) throws -> String {
         try FormatterText.requireNonEmpty(input)
-        var tokenizer = SQLTokenizer(input)
-        let toks = try tokenizer.tokenize()
-        try validateBalanced(toks)
-        let unit = options.indent.unit
-
-        var out = ""
-        var atLineStart = true
-        var currentIndent = 0
-        var baseIndent = 0
-        var clause: Clause = .none
-        var clauseParenDepth = 0
-        var parenDepth = 0
-        var prev: SQLToken?
-        var noSpace = true
-        var pendingCreateTable = false
-        var parenStack: [ParenKind] = []
-
-        func trimTrailingSpaces() {
-            while out.last == " " { out.removeLast() }
-        }
-        func ensureSpace() {
-            guard !atLineStart, let last = out.last else { return }
-            if last != " " && last != "\n" { out.append(" ") }
-        }
-        func write(_ s: String) {
-            if atLineStart {
-                out += String(repeating: unit, count: currentIndent)
-                atLineStart = false
-            }
-            out += s
-        }
-        func lineBreak(to level: Int) {
-            trimTrailingSpaces()
-            if !out.isEmpty && !out.hasSuffix("\n") { out.append("\n") }
-            atLineStart = true
-            currentIndent = max(0, level)
-            noSpace = true
-        }
-        func writeAtom(_ text: String) {
-            if !atLineStart && !noSpace { ensureSpace() }
-            write(text)
-            noSpace = false
-        }
-        func nextCodeIndex(after index: Int) -> Int? {
-            var j = index + 1
-            while j < toks.count {
-                if toks[j].kind != .lineComment && toks[j].kind != .blockComment {
-                    return j
-                }
-                j += 1
-            }
-            return nil
-        }
-        func isUnaryContext(_ token: SQLToken?) -> Bool {
-            guard let t = token else { return true }
-            switch t.kind {
-            case .operatorSymbol:
-                return true
-            case .punctuator:
-                return t.text == "(" || t.text == ","
-            case .word:
-                let up = t.text.uppercased()
-                return SQLKeyword.isKeyword(up) && !SQLKeyword.isFunctionLike(up)
-            default:
-                return false
-            }
-        }
-
-        var idx = 0
-        while idx < toks.count {
-            let tok = toks[idx]
-            var advanceExtra = 0
-            var lastConsumed = tok
-
-            switch tok.kind {
-            case .lineComment:
-                if atLineStart {
-                    write(tok.text)
-                } else {
-                    ensureSpace()
-                    write(tok.text)
-                }
-                lineBreak(to: currentIndent)
-                idx += 1
-                continue
-
-            case .blockComment:
-                if atLineStart {
-                    write(tok.text)
-                } else {
-                    ensureSpace()
-                    write(tok.text)
-                }
-                noSpace = false
-                prev = tok
-                idx += 1
-                continue
-
-            case .punctuator:
-                switch tok.text {
-                case "(":
-                    let i1 = nextCodeIndex(after: idx)
-                    let nextUpper: String = {
-                        guard let i1 = i1, toks[i1].kind == .word else { return "" }
-                        return toks[i1].text.uppercased()
-                    }()
-                    if pendingCreateTable {
-                        pendingCreateTable = false
-                        if !atLineStart { ensureSpace() }
-                        write("(")
-                        noSpace = true
-                        parenDepth += 1
-                        let saved = SavedState(baseIndent: baseIndent, clause: clause, clauseParenDepth: clauseParenDepth, currentIndent: currentIndent)
-                        parenStack.append(.createTable(saved))
-                        clause = .createTableColumns
-                        clauseParenDepth = parenDepth
-                        lineBreak(to: baseIndent + 1)
-                    } else if nextUpper == "SELECT" || nextUpper == "WITH" {
-                        if !atLineStart && !noSpace {
-                            if let p = prev, p.kind == .word {
-                                let up = p.text.uppercased()
-                                if !SQLKeyword.isKeyword(up) || SQLKeyword.isFunctionLike(up) {
-                                    // 函数名/标识符后不空格
-                                } else {
-                                    ensureSpace()
-                                }
-                            } else {
-                                ensureSpace()
-                            }
-                        }
-                        write("(")
-                        noSpace = true
-                        parenDepth += 1
-                        let saved = SavedState(baseIndent: baseIndent, clause: clause, clauseParenDepth: clauseParenDepth, currentIndent: currentIndent)
-                        parenStack.append(.subquery(saved))
-                        baseIndent = currentIndent + 1
-                        clause = .none
-                        clauseParenDepth = parenDepth
-                        lineBreak(to: baseIndent)
-                    } else {
-                        if clause == .insert && parenDepth == 0 && !atLineStart {
-                            ensureSpace()
-                            write("(")
-                        } else {
-                            if !atLineStart && !noSpace {
-                                if let p = prev, p.kind == .word {
-                                    let up = p.text.uppercased()
-                                    if SQLKeyword.isKeyword(up) && !SQLKeyword.isFunctionLike(up) {
-                                        ensureSpace()
-                                    }
-                                } else {
-                                    ensureSpace()
-                                }
-                            }
-                            write("(")
-                        }
-                        noSpace = true
-                        parenDepth += 1
-                        parenStack.append(.normal)
-                    }
-
-                case ")":
-                    let kind = parenStack.popLast() ?? .normal
-                    switch kind {
-                    case .createTable(let saved):
-                        parenDepth = max(0, parenDepth - 1)
-                        lineBreak(to: saved.baseIndent)
-                        write(")")
-                        noSpace = false
-                        baseIndent = saved.baseIndent
-                        clause = saved.clause
-                        clauseParenDepth = saved.clauseParenDepth
-                        currentIndent = saved.currentIndent
-                    case .subquery(let saved):
-                        parenDepth = max(0, parenDepth - 1)
-                        lineBreak(to: saved.currentIndent)
-                        write(")")
-                        noSpace = false
-                        baseIndent = saved.baseIndent
-                        clause = saved.clause
-                        clauseParenDepth = saved.clauseParenDepth
-                        currentIndent = saved.currentIndent
-                    case .normal:
-                        parenDepth = max(0, parenDepth - 1)
-                        trimTrailingSpaces()
-                        write(")")
-                        noSpace = false
-                    }
-
-                case ",":
-                    trimTrailingSpaces()
-                    write(",")
-                    if parenDepth == clauseParenDepth && SQLLogic.commaBreakClauses.contains(clause) {
-                        lineBreak(to: baseIndent + 1)
-                    } else {
-                        noSpace = false
-                    }
-
-                case ";":
-                    trimTrailingSpaces()
-                    write(";")
-                    noSpace = false
-                    if parenDepth == 0 {
-                        clause = .none
-                        clauseParenDepth = 0
-                        baseIndent = 0
-                        pendingCreateTable = false
-                        lineBreak(to: 0)
-                    }
-
-                case ".":
-                    trimTrailingSpaces()
-                    write(".")
-                    noSpace = true
-
-                case "[":
-                    trimTrailingSpaces()
-                    write("[")
-                    noSpace = true
-
-                case "]":
-                    trimTrailingSpaces()
-                    write("]")
-                    noSpace = false
-
-                default:
-                    writeAtom(tok.text)
-                }
-
-            case .operatorSymbol:
-                let op = tok.text
-                if op == "::" || op == "->" || op == "->>" {
-                    trimTrailingSpaces()
-                    write(op)
-                    noSpace = true
-                } else if op == "*" {
-                    let nextIdx = nextCodeIndex(after: idx)
-                    let nextText = nextIdx.map { toks[$0].text } ?? ""
-                    if prev == nil || prev?.text == "(" || prev?.text == "." || nextText == ")" {
-                        writeAtom("*")
-                    } else {
-                        ensureSpace()
-                        write("*")
-                        noSpace = false
-                    }
-                } else if (op == "-" || op == "+") && isUnaryContext(prev) {
-                    if !atLineStart && !noSpace { ensureSpace() }
-                    write(op)
-                    noSpace = true
-                } else {
-                    if !atLineStart && !noSpace { ensureSpace() }
-                    write(op)
-                    noSpace = false
-                }
-
-            case .word:
-                let upper = tok.text.uppercased()
-                let i1 = nextCodeIndex(after: idx)
-                let i2 = i1.flatMap { nextCodeIndex(after: $0) }
-                let u1: String = {
-                    guard let i1 = i1, toks[i1].kind == .word else { return "" }
-                    return toks[i1].text.uppercased()
-                }()
-                let u2: String = {
-                    guard let i2 = i2, toks[i2].kind == .word else { return "" }
-                    return toks[i2].text.uppercased()
-                }()
-
-                if !SQLKeyword.isKeyword(upper) {
-                    writeAtom(tok.text)
-                } else {
-                    switch upper {
-                    case "SELECT":
-                        lineBreak(to: baseIndent)
-                        write("SELECT")
-                        if ["DISTINCT", "ALL"].contains(u1), let ni = i1 {
-                            write(" " + u1)
-                            advanceExtra = ni - idx
-                            lastConsumed = toks[ni]
-                        }
-                        lineBreak(to: baseIndent + 1)
-                        clause = .select
-                        clauseParenDepth = parenDepth
-
-                    case "FROM":
-                        lineBreak(to: baseIndent)
-                        write("FROM")
-                        lineBreak(to: baseIndent + 1)
-                        clause = .from
-                        clauseParenDepth = parenDepth
-
-                    case "WHERE":
-                        lineBreak(to: baseIndent)
-                        write("WHERE")
-                        lineBreak(to: baseIndent + 1)
-                        clause = .whereClause
-                        clauseParenDepth = parenDepth
-
-                    case "HAVING":
-                        lineBreak(to: baseIndent)
-                        write("HAVING")
-                        lineBreak(to: baseIndent + 1)
-                        clause = .having
-                        clauseParenDepth = parenDepth
-
-                    case "GROUP":
-                        if u1 == "BY", let ni = i1 {
-                            lineBreak(to: baseIndent)
-                            write("GROUP BY")
-                            advanceExtra = ni - idx
-                            lastConsumed = toks[ni]
-                            lineBreak(to: baseIndent + 1)
-                            clause = .groupBy
-                            clauseParenDepth = parenDepth
-                        } else {
-                            writeAtom("GROUP")
-                        }
-
-                    case "ORDER":
-                        if u1 == "BY", let ni = i1 {
-                            lineBreak(to: baseIndent)
-                            write("ORDER BY")
-                            advanceExtra = ni - idx
-                            lastConsumed = toks[ni]
-                            lineBreak(to: baseIndent + 1)
-                            clause = .orderBy
-                            clauseParenDepth = parenDepth
-                        } else {
-                            writeAtom("ORDER")
-                        }
-
-                    case "LIMIT":
-                        lineBreak(to: baseIndent)
-                        write("LIMIT")
-                        noSpace = false
-                        clause = .limit
-                        clauseParenDepth = parenDepth
-
-                    case "OFFSET":
-                        lineBreak(to: baseIndent)
-                        write("OFFSET")
-                        noSpace = false
-                        clause = .offset
-                        clauseParenDepth = parenDepth
-
-                    case "UNION":
-                        lineBreak(to: baseIndent)
-                        write("UNION")
-                        if u1 == "ALL", let ni = i1 {
-                            write(" ALL")
-                            advanceExtra = ni - idx
-                            lastConsumed = toks[ni]
-                        }
-                        lineBreak(to: baseIndent)
-                        clause = .none
-                        clauseParenDepth = parenDepth
-
-                    case "INSERT":
-                        lineBreak(to: baseIndent)
-                        if u1 == "INTO", let ni = i1 {
-                            write("INSERT INTO")
-                            advanceExtra = ni - idx
-                            lastConsumed = toks[ni]
-                        } else {
-                            write("INSERT")
-                        }
-                        noSpace = false
-                        clause = .insert
-                        clauseParenDepth = parenDepth
-
-                    case "VALUES":
-                        lineBreak(to: baseIndent)
-                        write("VALUES")
-                        lineBreak(to: baseIndent + 1)
-                        clause = .values
-                        clauseParenDepth = parenDepth
-
-                    case "UPDATE":
-                        lineBreak(to: baseIndent)
-                        write("UPDATE")
-                        noSpace = false
-                        clause = .update
-                        clauseParenDepth = parenDepth
-
-                    case "SET":
-                        lineBreak(to: baseIndent)
-                        write("SET")
-                        lineBreak(to: baseIndent + 1)
-                        clause = .set
-                        clauseParenDepth = parenDepth
-
-                    case "DELETE":
-                        lineBreak(to: baseIndent)
-                        if u1 == "FROM", let ni = i1 {
-                            write("DELETE FROM")
-                            advanceExtra = ni - idx
-                            lastConsumed = toks[ni]
-                        } else {
-                            write("DELETE")
-                        }
-                        noSpace = false
-                        clause = .delete
-                        clauseParenDepth = parenDepth
-
-                    case "RETURNING":
-                        lineBreak(to: baseIndent)
-                        write("RETURNING")
-                        lineBreak(to: baseIndent + 1)
-                        clause = .returning
-                        clauseParenDepth = parenDepth
-
-                    case "CREATE":
-                        lineBreak(to: baseIndent)
-                        if ["TEMP", "TEMPORARY"].contains(u1), u2 == "TABLE", let ni = i2 {
-                            write("CREATE \(u1) TABLE")
-                            advanceExtra = ni - idx
-                            lastConsumed = toks[ni]
-                            pendingCreateTable = true
-                        } else if u1 == "TABLE", let ni = i1 {
-                            write("CREATE TABLE")
-                            advanceExtra = ni - idx
-                            lastConsumed = toks[ni]
-                            pendingCreateTable = true
-                        } else {
-                            write("CREATE")
-                        }
-                        noSpace = false
-                        clause = .createTable
-                        clauseParenDepth = parenDepth
-
-                    case "ON":
-                        writeAtom("ON")
-                        clause = .on
-                        clauseParenDepth = parenDepth
-
-                    case "AND", "OR":
-                        if parenDepth == clauseParenDepth && SQLLogic.andOrBreakClauses.contains(clause) {
-                            lineBreak(to: baseIndent + 1)
-                            write(upper)
-                            noSpace = false
-                        } else {
-                            writeAtom(upper)
-                        }
-
-                    default:
-                        if SQLLogic.joinWords.contains(upper) {
-                            var parts: [String] = []
-                            var j = idx
-                            var ok = false
-                            if upper == "JOIN" {
-                                parts = ["JOIN"]
-                                ok = true
-                            } else {
-                                var k = nextCodeIndex(after: idx)
-                                while let kk = k, toks[kk].kind == .word,
-                                      SQLLogic.joinWords.contains(toks[kk].text.uppercased()) {
-                                    let w = toks[kk].text.uppercased()
-                                    parts.append(w)
-                                    j = kk
-                                    if w == "JOIN" {
-                                        ok = true
-                                        break
-                                    }
-                                    k = nextCodeIndex(after: kk)
-                                }
-                            }
-                            if ok && parts.last == "JOIN" {
-                                let phrase = ([upper] + parts).joined(separator: " ")
-                                lineBreak(to: baseIndent + 1)
-                                write(phrase)
-                                noSpace = false
-                                advanceExtra = j - idx
-                                lastConsumed = toks[j]
-                                clause = .join
-                                clauseParenDepth = parenDepth
-                            } else {
-                                writeAtom(upper)
-                            }
-                        } else {
-                            writeAtom(upper)
-                        }
-                    }
-                }
-
-            case .number, .string, .quotedIdentifier:
-                writeAtom(tok.text)
-            }
-
-            prev = lastConsumed
-            idx += 1 + advanceExtra
-        }
-
-        while let last = out.last, last == " " || last == "\n" {
-            out.removeLast()
-        }
-        return out
+        let bytes = FormatterText.bytes(input)
+        let tokens = try SQLTokenizer.tokenize(bytes)
+        try validateBalanced(tokens)
+        var printer = SQLPrinter(bytes: bytes, tokens: tokens, unit: options.indent.unit)
+        return printer.print()
     }
-
-    // MARK: - Minify
 
     static func minify(_ input: String) throws -> String {
         try FormatterText.requireNonEmpty(input)
-        var tokenizer = SQLTokenizer(input)
-        let toks = try tokenizer.tokenize()
-        try validateBalanced(toks)
+        let bytes = FormatterText.bytes(input)
+        let tokens = try SQLTokenizer.tokenize(bytes)
+        try validateBalanced(tokens)
 
-        var out = ""
-        var prev: SQLToken?
-
-        for tok in toks {
-            switch tok.kind {
+        var out = FormatterOutput(unit: "", capacity: bytes.count)
+        var previous: SQLToken?
+        for token in tokens {
+            switch token.kind {
+            case .directive:
+                out.newline()
+                out.write(bytes[token.range])
+                out.newline()
             case .lineComment:
-                if !out.isEmpty, out.last != "\n" { out += " " }
-                out += tok.text
-                out += "\n"
-                prev = tok
-                continue
+                out.ensureSpace()
+                out.write(bytes[token.range])
+                out.newline()
             case .blockComment:
-                if !out.isEmpty, out.last != "\n" { out += " " }
-                out += tok.text
-                out += " "
-                prev = tok
-                continue
+                out.ensureSpace()
+                out.write(bytes[token.range])
+                out.ensureSpace()
             default:
-                break
-            }
-            if let p = prev, out.last != "\n", out.last != " " {
-                if minifyNeedsSpace(p, tok) {
-                    out += " "
+                if let previous, needsNewline(previous, token) {
+                    out.newline()
+                } else if let previous, needsSpace(previous, token, bytes) {
+                    out.ensureSpace()
                 }
+                out.write(bytes[token.range])
             }
-            out += tok.text
-            prev = tok
+            previous = token
         }
-        return out.trimmingCharacters(in: .newlines)
+        return out.finish()
+    }
+
+    // MARK: - 共用规则
+
+    /// 标准 SQL 里只有隔着换行的两个字符串才会拼接。
+    static func needsNewline(_ previous: SQLToken, _ token: SQLToken) -> Bool {
+        previous.kind == .string && token.kind == .string && token.hasNewlineBefore
+    }
+
+    /// `a<@b` 在 PostgreSQL 是运算符 `<@`，在 T-SQL 是 `<` 与变量 `@b`；原本相连就保持相连。
+    static func mustTouch(_ previous: SQLToken, _ token: SQLToken) -> Bool {
+        previous.upper == "<@" && token.touchesPrevious
+    }
+
+    private static func isAtom(_ token: SQLToken) -> Bool {
+        switch token.kind {
+        case .word, .number, .string, .quotedIdentifier: return true
+        default: return false
+        }
+    }
+
+    private static func needsSpace(_ previous: SQLToken, _ token: SQLToken, _ bytes: [UInt8]) -> Bool {
+        if mustTouch(previous, token) { return false }
+        let isPreviousKeyword = previous.kind == .word && !previous.upper.isEmpty
+        if isAtom(token) {
+            if isAtom(previous) || previous.upper == ")" || previous.upper == "]" { return true }
+            // `< @v` 紧贴后会被读成运算符 `<@`，`: n` 紧贴后会被读成参数 `:n`
+            return previous.upper == ":" || (previous.upper == "<" && bytes[token.range.lowerBound] == UInt8(ascii: "@"))
+        }
+        if token.upper == "(" {
+            return isPreviousKeyword && !SQLKeyword.isFunctionLike(previous.upper)
+        }
+        if token.upper == "[" {
+            return !token.touchesPrevious && isPreviousKeyword
+        }
+        if token.kind == .operatorSymbol {
+            return previous.kind == .operatorSymbol || (isPreviousKeyword && token.upper != "..")
+        }
+        return false
     }
 
     /// 校验 `()` 与 `[]` 配对，不平衡时抛出格式错误。
     static func validateBalanced(_ tokens: [SQLToken]) throws {
         var stack: [String] = []
-        for t in tokens where t.kind == .punctuator {
-            switch t.text {
+        for token in tokens where token.kind == .punctuator {
+            switch token.upper {
             case "(":
                 stack.append(")")
             case "[":
                 stack.append("]")
             case ")", "]":
                 guard let top = stack.popLast() else {
-                    throw FormatterError.malformed("多余的 \(t.text)")
+                    throw FormatterError.malformed("多余的 \(token.upper)")
                 }
-                if top != t.text {
-                    throw FormatterError.malformed("括号不匹配：期望 \(top)，实际 \(t.text)")
+                if top != token.upper {
+                    throw FormatterError.malformed("括号不匹配：期望 \(top)，实际 \(token.upper)")
                 }
             default:
                 break
@@ -825,43 +163,325 @@ enum SQLLogic {
             throw FormatterError.malformed("括号未闭合：缺少 \(top)")
         }
     }
+}
 
-    private static func isAtomToken(_ t: SQLToken) -> Bool {
-        switch t.kind {
-        case .word, .number, .string, .quotedIdentifier:
+/// SQL 美化打印：逐 token 输出，用子句与括号状态决定换行和缩进。
+private struct SQLPrinter {
+
+    private enum Clause {
+        case none, select, from, condition, list, plain, columnDefinitions
+    }
+
+    private struct Paren {
+        enum Kind { case normal, subquery, createTable }
+        let kind: Kind
+        let baseIndent: Int
+        let clause: Clause
+        let clauseParenDepth: Int
+        let indent: Int
+    }
+
+    private static let joinWords: Set<String> = ["LEFT", "RIGHT", "INNER", "OUTER", "FULL", "CROSS", "NATURAL", "JOIN"]
+
+    private let bytes: [UInt8]
+    private let tokens: [SQLToken]
+    private let qualifiers: Set<String>
+    private var out: FormatterOutput
+    private var baseIndent = 0
+    private var clause = Clause.none
+    private var clauseParenDepth = 0
+    private var parens: [Paren] = []
+    private var noSpace = true
+    private var pendingCreateTable = false
+    private var isInsertTarget = false
+    private var index = 0
+
+    init(bytes: [UInt8], tokens: [SQLToken], unit: String) {
+        self.bytes = bytes
+        self.tokens = tokens
+        out = FormatterOutput(unit: unit, capacity: bytes.count * 3 / 2)
+        var qualifiers: Set<String> = []
+        for (word, dot) in zip(tokens, tokens.dropFirst()) where !word.upper.isEmpty && word.kind == .word && dot.upper == "." {
+            qualifiers.insert(word.upper)
+        }
+        self.qualifiers = qualifiers
+    }
+
+    mutating func print() -> String {
+        while index < tokens.count {
+            let token = tokens[index]
+            switch token.kind {
+            case .directive:
+                lineBreak(to: 0)
+                out.write(bytes[token.range])
+                resetStatement()
+            case .lineComment:
+                out.ensureSpace()
+                out.write(bytes[token.range])
+                lineBreak(to: out.indent)
+            case .blockComment:
+                out.ensureSpace()
+                out.write(bytes[token.range])
+                noSpace = false
+            case .punctuator:
+                printPunctuator(token)
+            case .operatorSymbol:
+                printOperator(token)
+            case .word where !token.upper.isEmpty && !isName(token):
+                printKeyword(token)
+            case .word, .number, .string, .quotedIdentifier:
+                printAtom(token)
+            }
+            index += 1
+        }
+        return out.finish()
+    }
+
+    // MARK: - 基础输出
+
+    private var previous: SQLToken? { index > 0 ? tokens[index - 1] : nil }
+
+    /// 紧邻的下一个关键字。中间隔着注释时返回空串，避免把注释并进短语里丢掉。
+    private func keyword(at offset: Int) -> String {
+        index + offset < tokens.count && tokens[index + offset].kind == .word ? tokens[index + offset].upper : ""
+    }
+
+    private mutating func lineBreak(to level: Int) {
+        out.newline()
+        out.indent = max(0, level)
+        noSpace = true
+    }
+
+    private mutating func space() {
+        if !noSpace { out.ensureSpace() }
+    }
+
+    private mutating func writeAtom(_ text: String) {
+        space()
+        out.write(text: text)
+        noSpace = false
+    }
+
+    private mutating func printAtom(_ token: SQLToken) {
+        if let previous {
+            if SQLLogic.needsNewline(previous, token) {
+                lineBreak(to: out.indent)
+            } else if SQLLogic.mustTouch(previous, token) {
+                noSpace = true
+            }
+        }
+        space()
+        out.write(bytes[token.range])
+        noSpace = false
+    }
+
+    /// 关键字被当作名称使用。表名与别名在部分数据库里区分大小写，不能改成大写。
+    private func isName(_ token: SQLToken) -> Bool {
+        if index + 1 < tokens.count, tokens[index + 1].upper == "." || qualifiers.contains(token.upper) { return true }
+        guard let previous else { return false }
+        switch previous.upper {
+        case ".":
             return true
+        case "FROM", "JOIN", "INTO", "UPDATE", "TABLE":
+            return !["SELECT", "WITH", "LATERAL", "ONLY", "IF", "VALUES", "TABLE", "SET", "ON", "EXISTS"].contains(token.upper)
+        case "AS":
+            if ["SELECT", "WITH", "VALUES", "BEGIN"].contains(token.upper) { return false }
+            // CAST(x AS CHAR) 里是类型，不是别名
+            return clause == .select && parens.count == clauseParenDepth
         default:
             return false
         }
     }
 
-    private static func isOperatorChar(_ c: Character) -> Bool {
-        "+-*/%<>=!|&^~".contains(c)
+    // MARK: - 标点与运算符
+
+    private mutating func printPunctuator(_ token: SQLToken) {
+        switch token.upper {
+        case "(":
+            openParen()
+        case ")":
+            closeParen()
+        case ",":
+            out.trimTrailingSpaces()
+            out.write(",")
+            noSpace = false
+            if parens.count == clauseParenDepth, [.select, .from, .list, .columnDefinitions].contains(clause) {
+                lineBreak(to: baseIndent + 1)
+            }
+        case ";":
+            out.trimTrailingSpaces()
+            out.write(";")
+            noSpace = false
+            if parens.isEmpty { resetStatement() }
+        case "[":
+            if !token.touchesPrevious { space() }
+            out.write("[")
+            noSpace = true
+        case ".":
+            out.trimTrailingSpaces()
+            out.write(".")
+            noSpace = true
+        default:
+            out.trimTrailingSpaces()
+            out.write(bytes[token.range])
+            noSpace = false
+        }
     }
 
-    static func minifyNeedsSpace(_ p: SQLToken, _ n: SQLToken) -> Bool {
-        guard let pc = p.text.last, let nc = n.text.first else { return false }
-        let pAtom = isAtomToken(p)
-        let nAtom = isAtomToken(n)
+    private mutating func resetStatement() {
+        clause = .none
+        clauseParenDepth = 0
+        baseIndent = 0
+        pendingCreateTable = false
+        lineBreak(to: 0)
+    }
 
-        if pAtom && nAtom { return true }
-        if p.kind == .punctuator, p.text == ")", nAtom { return true }
-        if pAtom, n.kind == .punctuator, n.text == "(" {
-            if p.kind == .word {
-                let up = p.text.uppercased()
-                return SQLKeyword.isKeyword(up) && !SQLKeyword.isFunctionLike(up)
-            }
-            return false
+    private mutating func openParen() {
+        let next = keyword(at: 1)
+        let kind: Paren.Kind = pendingCreateTable ? .createTable : next == "SELECT" || next == "WITH" ? .subquery : .normal
+        // 函数名与普通标识符后不空格，关键字与运算符后空格
+        let isCall = previous?.kind == .word && (previous!.upper.isEmpty || SQLKeyword.isFunctionLike(previous!.upper))
+        if kind == .createTable || !isCall || (kind == .normal && clause == .plain && parens.isEmpty && isInsertTarget) { space() }
+        out.write("(")
+        parens.append(Paren(kind: kind, baseIndent: baseIndent, clause: clause, clauseParenDepth: clauseParenDepth, indent: out.indent))
+        noSpace = true
+        switch kind {
+        case .normal:
+            break
+        case .createTable:
+            pendingCreateTable = false
+            clause = .columnDefinitions
+            clauseParenDepth = parens.count
+            lineBreak(to: baseIndent + 1)
+        case .subquery:
+            baseIndent = out.indent + 1
+            clause = .none
+            clauseParenDepth = parens.count
+            lineBreak(to: baseIndent)
         }
-        if p.kind == .word, SQLKeyword.isKeyword(p.text.uppercased()), n.kind == .operatorSymbol {
-            return true
+    }
+
+    private mutating func closeParen() {
+        guard let paren = parens.popLast() else { return }
+        if paren.kind == .normal {
+            out.trimTrailingSpaces()
+        } else {
+            lineBreak(to: paren.kind == .createTable ? paren.baseIndent : paren.indent)
         }
-        if p.kind == .operatorSymbol, n.kind == .operatorSymbol {
-            return true
+        out.write(")")
+        noSpace = false
+        if paren.kind != .normal {
+            baseIndent = paren.baseIndent
+            clause = paren.clause
+            clauseParenDepth = paren.clauseParenDepth
+            out.indent = paren.indent
         }
-        if isOperatorChar(pc) && isOperatorChar(nc) {
-            return true
+    }
+
+    private mutating func printOperator(_ token: SQLToken) {
+        switch token.upper {
+        case "::", "->", "->>", "..":
+            out.trimTrailingSpaces()
+            out.write(text: token.upper)
+            noSpace = true
+        case "-", "+", "~", "@":
+            let isUnary = isUnaryContext
+            // `- -1` 贴在一起会变成注释
+            if previous?.kind == .operatorSymbol { noSpace = false }
+            space()
+            out.write(text: token.upper)
+            noSpace = isUnary
+        default:
+            if previous?.kind == .operatorSymbol { noSpace = false }
+            space()
+            out.write(bytes[token.range])
+            noSpace = false
         }
-        return false
+    }
+
+    private var isUnaryContext: Bool {
+        guard let previous else { return true }
+        switch previous.kind {
+        case .operatorSymbol: return true
+        case .punctuator: return previous.upper == "(" || previous.upper == ","
+        case .word: return !previous.upper.isEmpty && !SQLKeyword.isFunctionLike(previous.upper)
+        default: return false
+        }
+    }
+
+    // MARK: - 关键字
+
+    /// 主句关键字：另起一行；`bodyOnNewLine` 时其后内容再换行缩进。
+    private mutating func startClause(
+        _ text: String, _ newClause: Clause, consuming extra: Int = 0, bodyOnNewLine: Bool = true, level: Int = 0
+    ) {
+        lineBreak(to: baseIndent + level)
+        out.write(text: text)
+        noSpace = false
+        clause = newClause
+        clauseParenDepth = parens.count
+        isInsertTarget = false
+        index += extra
+        if bodyOnNewLine { lineBreak(to: baseIndent + 1) }
+    }
+
+    private mutating func printKeyword(_ token: SQLToken) {
+        let next = keyword(at: 1)
+        switch token.upper {
+        case "SELECT":
+            let hasModifier = next == "DISTINCT" || next == "ALL"
+            startClause(hasModifier ? "SELECT " + next : "SELECT", .select, consuming: hasModifier ? 1 : 0)
+        case "FROM":
+            startClause("FROM", .from)
+        case "WHERE", "HAVING":
+            startClause(token.upper, .condition)
+        case "GROUP" where next == "BY", "ORDER" where next == "BY":
+            startClause(token.upper + " BY", .list, consuming: 1)
+        case "LIMIT", "OFFSET":
+            startClause(token.upper, .plain, bodyOnNewLine: false)
+        case "UNION":
+            startClause(next == "ALL" ? "UNION ALL" : "UNION", .none, consuming: next == "ALL" ? 1 : 0, bodyOnNewLine: false)
+            lineBreak(to: baseIndent)
+        case "INSERT":
+            startClause(next == "INTO" ? "INSERT INTO" : "INSERT", .plain, consuming: next == "INTO" ? 1 : 0, bodyOnNewLine: false)
+            isInsertTarget = true
+        case "VALUES", "SET", "RETURNING":
+            startClause(token.upper, .list)
+        case "UPDATE":
+            startClause("UPDATE", .plain, bodyOnNewLine: false)
+        case "DELETE":
+            startClause(next == "FROM" ? "DELETE FROM" : "DELETE", .plain, consuming: next == "FROM" ? 1 : 0, bodyOnNewLine: false)
+        case "CREATE":
+            let isTemporary = (next == "TEMP" || next == "TEMPORARY") && keyword(at: 2) == "TABLE"
+            let text = isTemporary ? "CREATE \(next) TABLE" : next == "TABLE" ? "CREATE TABLE" : "CREATE"
+            startClause(text, .plain, consuming: isTemporary ? 2 : next == "TABLE" ? 1 : 0, bodyOnNewLine: false)
+            pendingCreateTable = isTemporary || next == "TABLE"
+        case "ON":
+            writeAtom("ON")
+            clause = .condition
+            clauseParenDepth = parens.count
+        case "AND" where parens.count == clauseParenDepth && clause == .condition,
+             "OR" where parens.count == clauseParenDepth && clause == .condition:
+            lineBreak(to: baseIndent + 1)
+            writeAtom(token.upper)
+        case let word where SQLPrinter.joinWords.contains(word):
+            printJoin(word)
+        default:
+            writeAtom(token.upper)
+        }
+    }
+
+    private mutating func printJoin(_ word: String) {
+        var phrase = word
+        var count = 0
+        while !phrase.hasSuffix("JOIN"), SQLPrinter.joinWords.contains(keyword(at: count + 1)) {
+            count += 1
+            phrase += " " + keyword(at: count)
+        }
+        guard phrase.hasSuffix("JOIN") else {
+            writeAtom(word)
+            return
+        }
+        startClause(phrase, .condition, consuming: count, bodyOnNewLine: false, level: 1)
     }
 }

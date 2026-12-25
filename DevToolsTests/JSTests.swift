@@ -108,4 +108,46 @@ final class JSTests: XCTestCase {
             XCTAssertEqual(error as? FormatterError, .malformed("括号未闭合：缺少 }"))
         }
     }
+
+    /// 没有分号时，换行就是语句的结尾（ECMA-262 12.10）。
+    func testKeepsLineBreaksThatEndStatements() throws {
+        XCTAssertEqual(try JSLogic.beautify("let a = 1\nlet b = 2"), "let a = 1\nlet b = 2")
+        XCTAssertEqual(try JSLogic.beautify("a\n++b"), "a\n++b")
+        XCTAssertEqual(try JSLogic.beautify("'use strict'\nfoo()"), "'use strict'\nfoo()")
+        XCTAssertEqual(try JSLogic.minify("if (a) b\nelse c"), "if(a)b\nelse c")
+    }
+
+    /// `a + ++b` 去掉空格会变成 `a++ + b`。
+    func testKeepsSpaceBetweenSameSignOperators() throws {
+        XCTAssertEqual(try JSLogic.beautify("a + ++b"), "a + ++b")
+        XCTAssertEqual(try JSLogic.beautify("a - --b"), "a - --b")
+        XCTAssertEqual(try JSLogic.beautify("+ +a"), "+ +a")
+        XCTAssertEqual(try JSLogic.beautify("- -a"), "- -a")
+    }
+
+    /// `1.toString()` 是语法错误，空格不能去掉；`?.5` 是条件运算符加小数。
+    func testNumberFollowedByMember() throws {
+        XCTAssertEqual(try JSLogic.beautify("1 .toString()"), "1 .toString()")
+        XCTAssertEqual(try JSLogic.beautify("a?.5:1"), "a ? .5 : 1")
+    }
+
+    /// 插值里的正则含反引号时，不是模板字符串的结尾。
+    func testRegexInsideTemplateInterpolation() throws {
+        XCTAssertEqual(try JSLogic.minify("x = `${s.replace(/`/g, '')}`"), "x=`${s.replace(/`/g, '')}`")
+    }
+
+    /// `a.return / b / c` 是两次除法，不是正则。
+    func testKeywordNamedMembersAreNotKeywords() throws {
+        XCTAssertEqual(try JSLogic.minify("a.return / b / c"), "a.return/b/c")
+    }
+
+    /// 类字段之间靠换行分隔。
+    func testClassFieldsStayOnSeparateLines() throws {
+        XCTAssertEqual(try JSLogic.minify("class A {\n a\n b = 1\n #p\n}"), "class A{a\nb=1\n#p}")
+    }
+
+    /// `#!` 行只能独占首行。
+    func testHashbangLineIsPreserved() throws {
+        XCTAssertEqual(try JSLogic.beautify("#!/usr/bin/env node\nfoo()"), "#!/usr/bin/env node\nfoo()")
+    }
 }

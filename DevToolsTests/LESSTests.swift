@@ -81,4 +81,9 @@ final class LESSTests: XCTestCase {
             XCTAssertEqual(error as? FormatterError, .malformed("字符串未闭合"))
         }
     }
+
+    /// 分离规则集赋值后的分号不能丢。
+    func testDetachedRulesetKeepsSemicolon() throws {
+        XCTAssertEqual(try LESSLogic.minify("@r: { color: red; };\n@a: 1;"), "@r:{color:red};@a:1;")
+    }
 }

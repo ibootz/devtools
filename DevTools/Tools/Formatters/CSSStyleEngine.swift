@@ -16,207 +16,251 @@ struct StyleToken: Equatable {
 
 /// CSS 系词法分析器：字符串、注释（块注释 + 可选的行注释）、嵌套块、插值与 `url(...)`。
 struct StyleLexer {
-    let chars: [Character]
+    let bytes: [UInt8]
     let lineComments: Bool
-    var i: Int = 0
-    var parenDepth: Int = 0
-
-    private static let punctSet: Set<Character> = [
-        "{", "}", ";", ":", ",", "(", ")", "[", "]", ">", "+", "~", "=", "!"
-    ]
+    private var i = 0
+    /// 每层圆括号是否属于 `url()` 一类函数，其中的 `//` 是地址而不是注释。
+    private var parens: [Bool] = []
+    private var tokens: [StyleToken] = []
+    private var spaceBefore = false
 
     init(_ input: String, lineComments: Bool) {
-        self.chars = Array(input)
+        bytes = FormatterText.bytes(input)
         self.lineComments = lineComments
     }
 
-    private var n: Int { chars.count }
+    private var n: Int { bytes.count }
 
-    private func peek(_ offset: Int) -> Character? {
-        let idx = i + offset
-        return idx < n ? chars[idx] : nil
+    private func byte(at index: Int) -> UInt8 { index < n ? bytes[index] : 0 }
+
+    private static func isPunctuator(_ c: UInt8) -> Bool {
+        switch c {
+        case UInt8(ascii: "{"), UInt8(ascii: "}"), UInt8(ascii: ";"), UInt8(ascii: ":"), UInt8(ascii: ","),
+             UInt8(ascii: "("), UInt8(ascii: ")"), UInt8(ascii: "["), UInt8(ascii: "]"), UInt8(ascii: ">"),
+             UInt8(ascii: "+"), UInt8(ascii: "~"), UInt8(ascii: "="), UInt8(ascii: "!"):
+            return true
+        default:
+            return false
+        }
     }
 
-    /// 圆括号内要求 `//` 前有空白，以区分 `image-url(//cdn...)` 这类未加引号的地址。
-    private func startsLineComment(_ c: Character) -> Bool {
-        guard lineComments, c == "/", peek(1) == "/" else { return false }
-        guard i > 0 else { return true }
-        return parenDepth == 0 ? chars[i - 1] != ":" : chars[i - 1].isWhitespace
+    private static func isNewline(_ c: UInt8) -> Bool { c.isLineBreak || c == 0x0C }
+
+    private func isQuote(at index: Int) -> Bool {
+        byte(at: index) == UInt8(ascii: "\"") || byte(at: index) == UInt8(ascii: "'")
+    }
+
+    private func isInterpolation(at index: Int) -> Bool {
+        byte(at: index + 1) == UInt8(ascii: "{") && (bytes[index] == UInt8(ascii: "#") || bytes[index] == UInt8(ascii: "@"))
+    }
+
+    private func isBlockComment(at index: Int) -> Bool {
+        byte(at: index) == UInt8(ascii: "/") && byte(at: index + 1) == UInt8(ascii: "*")
+    }
+
+    private func isLineComment(at index: Int) -> Bool {
+        guard lineComments, byte(at: index) == UInt8(ascii: "/"), byte(at: index + 1) == UInt8(ascii: "/") else { return false }
+        if parens.last == true { return false }
+        // 未加引号的 `http://…`
+        guard index > 0, bytes[index - 1] == UInt8(ascii: ":") else { return true }
+        let before = bytes[..<(index - 1)]
+        return !["http", "https", "ftp", "file"].contains { before.suffix($0.utf8.count).elementsEqual($0.utf8) }
+    }
+
+    private func text(from start: Int) -> String {
+        String(decoding: bytes[start..<i], as: UTF8.self)
+    }
+
+    private mutating func append(_ kind: StyleToken.Kind) {
+        tokens.append(StyleToken(kind: kind, spaceBefore: spaceBefore))
+        spaceBefore = false
     }
 
     mutating func tokenize() throws -> [StyleToken] {
-        var tokens: [StyleToken] = []
-        var spaceBefore = false
-
-        func append(_ kind: StyleToken.Kind) {
-            tokens.append(StyleToken(kind: kind, spaceBefore: spaceBefore))
-            spaceBefore = false
-        }
-
+        tokens.reserveCapacity(n / 4)
         while i < n {
-            let c = chars[i]
-            if c.isWhitespace {
+            let c = bytes[i]
+            let start = i
+            if c.isMarkupSpace {
                 spaceBefore = true
                 i += 1
-                continue
-            }
-            if c == "/", peek(1) == "*" {
-                let start = i
-                i += 2
-                var closed = false
-                while i < n {
-                    if chars[i] == "*", peek(1) == "/" {
-                        i += 2
-                        closed = true
-                        break
-                    }
-                    i += 1
-                }
-                guard closed else {
-                    throw FormatterError.malformed("块注释未闭合（缺少 */）")
-                }
-                append(.comment(String(chars[start..<i]), isLine: false))
-                continue
-            }
-            if startsLineComment(c) {
-                let start = i
-                i += 2
-                while i < n, !chars[i].isNewline { i += 1 }
-                append(.comment(String(chars[start..<i]), isLine: true))
-                continue
-            }
-            if c == "\"" || c == "'" {
-                append(.string(try scanString()))
-                continue
-            }
-            if (c == "#" || c == "@"), peek(1) == "{" {
-                append(.word(try consumeInterpolation()))
-                continue
-            }
-            if StyleLexer.punctSet.contains(c) {
-                if c == "(" { parenDepth += 1 }
-                if c == ")" { parenDepth = max(0, parenDepth - 1) }
-                append(.punct(c))
+            } else if isBlockComment(at: i) {
+                try skipBlockComment()
+                append(.comment(text(from: start), isLine: false))
+            } else if isLineComment(at: i) {
+                i = bytes[i...].firstIndex(where: StyleLexer.isNewline) ?? n
+                append(.comment(text(from: start), isLine: true))
+            } else if let length = htmlCommentMarkLength {
+                i += length
+                append(.comment(text(from: start), isLine: false))
+            } else if isQuote(at: i) {
+                try skipString()
+                append(.string(text(from: start)))
+            } else if StyleLexer.isPunctuator(c) {
+                if c == UInt8(ascii: "(") { parens.append(isURLFunction) }
+                if c == UInt8(ascii: ")") { _ = parens.popLast() }
                 i += 1
-                continue
+                append(.punct(Character(UnicodeScalar(c))))
+            } else {
+                try scanWord()
             }
-
-            var word = ""
-            while i < n {
-                let ch = chars[i]
-                if ch.isWhitespace { break }
-                if ch == "\"" || ch == "'" { break }
-                if StyleLexer.punctSet.contains(ch) { break }
-                if ch == "/", peek(1) == "*" { break }
-                if startsLineComment(ch) { break }
-                if (ch == "#" || ch == "@"), peek(1) == "{" {
-                    word += try consumeInterpolation()
-                    continue
-                }
-                word.append(ch)
-                i += 1
-                // 转义字符属于名称本身，如 `.sm\\:flex`。
-                if ch == "\\", i < n, !chars[i].isNewline {
-                    word.append(chars[i])
-                    i += 1
-                }
-            }
-            if word.isEmpty {
-                word.append(chars[i])
-                i += 1
-            }
-            if word.lowercased() == "url", i < n, chars[i] == "(" {
-                word += try consumeBalancedParens()
-            }
-            append(.word(word))
         }
         return tokens
     }
 
-    private mutating func scanString() throws -> String {
+    /// 旧式样式表首尾的 `<!--` 与 `-->`，在 CSS 语法里等同空白。
+    private var htmlCommentMarkLength: Int? {
+        guard parens.isEmpty else { return nil }
+        if bytes[i...].starts(with: "<!--".utf8) { return 4 }
+        if bytes[i...].starts(with: "-->".utf8), isStatementStart { return 3 }
+        return nil
+    }
+
+    private var isStatementStart: Bool {
+        guard parens.isEmpty, let last = tokens.last else { return parens.isEmpty }
+        switch last.kind {
+        case .punct(let c): return c == "{" || c == "}" || c == ";"
+        case .comment: return true
+        case .word, .string: return false
+        }
+    }
+
+    /// 刚读到的 `(` 是否紧跟在以 `url` 结尾的函数名之后。
+    private var isURLFunction: Bool {
+        guard !spaceBefore, case .word(let name)? = tokens.last?.kind else { return false }
+        return name.lowercased().hasSuffix("url")
+    }
+
+    // MARK: - 单词
+
+    private mutating func scanWord() throws {
         let start = i
-        let quote = chars[i]
+        let startsStatement = isStatementStart
+        while i < n {
+            let c = bytes[i]
+            if c.isMarkupSpace || isQuote(at: i) || StyleLexer.isPunctuator(c) || isBlockComment(at: i) || isLineComment(at: i) {
+                break
+            }
+            if isInterpolation(at: i) {
+                try skipInterpolation()
+            } else {
+                // 转义字符属于名称本身，如 `.sm\:flex`。
+                i += c == UInt8(ascii: "\\") && i + 1 < n && !StyleLexer.isNewline(bytes[i + 1]) ? 2 : 1
+            }
+        }
+        i = min(i, n)
+        if i - start == 3, byte(at: i) == UInt8(ascii: "("), text(from: start).lowercased() == "url" {
+            try skipParens()
+        }
+        append(.word(text(from: start)))
+        if startsStatement, bytes[start...].starts(with: "--".utf8) { try scanCustomPropertyValue() }
+    }
+
+    /// 自定义属性的值可以含花括号，如 `--x: { a: b }`。这种值整体原样保留，不当作嵌套块。
+    private mutating func scanCustomPropertyValue() throws {
+        var colon = i
+        while byte(at: colon).isMarkupSpace { colon += 1 }
+        guard byte(at: colon) == UInt8(ascii: ":") else { return }
+        let resume = i
+        i = colon + 1
+        var depth = 0
+        var isRaw = false
+        scan: while i < n {
+            if isBlockComment(at: i) {
+                try skipBlockComment()
+            } else if isQuote(at: i) {
+                try skipString()
+            } else {
+                switch bytes[i] {
+                case UInt8(ascii: "\\"):
+                    i += 1
+                case UInt8(ascii: "{"):
+                    isRaw = true
+                    depth += 1
+                case UInt8(ascii: "("), UInt8(ascii: "["):
+                    depth += 1
+                case UInt8(ascii: "}") where depth == 0, UInt8(ascii: ";") where depth == 0:
+                    break scan
+                case UInt8(ascii: "}"), UInt8(ascii: ")"), UInt8(ascii: "]"):
+                    depth -= 1
+                case UInt8(ascii: "/") where lineComments && byte(at: i + 1) == UInt8(ascii: "/"):
+                    isRaw = true
+                default:
+                    break
+                }
+                i += 1
+            }
+        }
+        let end = min(i, n)
+        guard isRaw else {
+            i = resume
+            return
+        }
+        append(.punct(":"))
+        i = end
+        let value = FormatterText.trimmed(bytes[(colon + 1)..<end])
+        if !value.isEmpty { append(.word(String(decoding: value, as: UTF8.self))) }
+    }
+
+    // MARK: - 成对结构
+
+    private mutating func skipBlockComment() throws {
+        guard let end = FormatterText.find("*/", in: bytes, from: i + 2) else {
+            throw FormatterError.malformed("块注释未闭合（缺少 */）")
+        }
+        i = end + 2
+    }
+
+    private mutating func skipString() throws {
+        let quote = bytes[i]
         i += 1
         while i < n {
-            let c = chars[i]
-            if c == "\\" {
-                i += 2
-                continue
-            }
-            if c == quote {
-                i += 1
-                return String(chars[start..<i])
-            }
-            if c.isNewline {
-                throw FormatterError.malformed("字符串未闭合")
-            }
+            let c = bytes[i]
             i += 1
+            if c == quote { return }
+            if StyleLexer.isNewline(c) { break }
+            if c == UInt8(ascii: "\\") {
+                // 反斜杠接换行表示续行，`\r\n` 算一个换行
+                i += byte(at: i) == 0x0D && byte(at: i + 1) == 0x0A ? 2 : 1
+            }
         }
         throw FormatterError.malformed("字符串未闭合")
     }
 
-    /// 从 `#` 或 `@` 开始，消费 `#{...}` / `@{...}` 插值（支持嵌套与引号）。
-    private mutating func consumeInterpolation() throws -> String {
-        let start = i
-        i += 2
-        var depth = 1
-        var quote: Character?
-        while i < n {
-            let c = chars[i]
-            if let q = quote {
-                if c == "\\" { i += 2; continue }
-                if c == q { quote = nil }
-                i += 1
-                continue
-            }
-            if c == "\"" || c == "'" {
-                quote = c
-                i += 1
-                continue
-            }
-            if c == "{" { depth += 1 }
-            if c == "}" {
-                depth -= 1
-                if depth == 0 {
-                    i += 1
-                    return String(chars[start..<i])
-                }
-            }
-            i += 1
-        }
-        throw FormatterError.malformed("插值表达式未闭合")
+    /// 从 `#` 或 `@` 开始，跳过 `#{...}` / `@{...}` 插值（支持嵌套与引号）。
+    private mutating func skipInterpolation() throws {
+        i += 1
+        try skipBalanced(UInt8(ascii: "{"), UInt8(ascii: "}"), error: "插值表达式未闭合")
     }
 
-    /// 从 `(` 开始消费到配对的 `)`，支持引号与嵌套。
-    private mutating func consumeBalancedParens() throws -> String {
-        let start = i
-        i += 1
-        var depth = 1
-        var quote: Character?
+    /// 从 `(` 跳到配对的 `)` 之后。
+    private mutating func skipParens() throws {
+        try skipBalanced(UInt8(ascii: "("), UInt8(ascii: ")"), error: "圆括号未闭合")
+    }
+
+    private mutating func skipBalanced(_ open: UInt8, _ close: UInt8, error: String) throws {
+        var depth = 0
         while i < n {
-            let c = chars[i]
-            if let q = quote {
-                if c == "\\" { i += 2; continue }
-                if c == q { quote = nil }
-                i += 1
-                continue
-            }
-            if c == "\"" || c == "'" {
-                quote = c
-                i += 1
-                continue
-            }
-            if c == "(" { depth += 1 }
-            if c == ")" {
-                depth -= 1
-                if depth == 0 {
-                    i += 1
-                    return String(chars[start..<i])
+            let c = bytes[i]
+            if isQuote(at: i) {
+                let start = i
+                do { try skipString() } catch {
+                    // 地址里单独出现的引号，如 `url(it's.png)`
+                    i = start + 1
                 }
+                continue
             }
             i += 1
+            if c == UInt8(ascii: "\\") {
+                i += 1
+            } else if c == open {
+                depth += 1
+            } else if c == close {
+                depth -= 1
+                if depth == 0 { return }
+            }
         }
-        throw FormatterError.malformed("圆括号未闭合")
+        throw FormatterError.malformed(error)
     }
 }
 
@@ -227,23 +271,23 @@ struct StyleLexer {
 enum CSSStyleEngine {
 
     static func beautify(_ input: String, options: FormatterOptions, lineComments: Bool) throws -> String {
-        let unit = options.indent.unit
-        var lines: [String] = []
+        var out = FormatterOutput(unit: options.indent.unit, capacity: input.utf8.count * 3 / 2)
         try forEachStatement(input, lineComments: lineComments) { statement, depth in
-            let prefix = String(repeating: unit, count: depth)
+            out.newline()
+            out.indent = depth
             switch statement {
             case .comment(let raw):
-                lines.append(prefix + raw)
+                out.write(text: raw)
             case .open(let prelude):
                 let text = StyleStatementPrinter.print(prelude, isPrelude: true, compact: false)
-                lines.append(prefix + (text.isEmpty ? "{" : text + " {"))
+                out.write(text: text.isEmpty ? "{" : text + " {")
             case .declaration(let tokens):
-                lines.append(prefix + StyleStatementPrinter.print(tokens, isPrelude: false, compact: false) + ";")
-            case .close:
-                lines.append(prefix + "}")
+                out.write(text: StyleStatementPrinter.print(tokens, isPrelude: false, compact: false) + ";")
+            case .close(let hasSemicolon):
+                out.write(text: hasSemicolon ? "};" : "}")
             }
         }
-        return lines.joined(separator: "\n")
+        return out.finish()
     }
 
     static func minify(_ input: String, lineComments: Bool) throws -> String {
@@ -257,9 +301,9 @@ enum CSSStyleEngine {
             case .declaration(let tokens):
                 let text = StyleStatementPrinter.print(tokens, isPrelude: false, compact: true)
                 if !text.isEmpty { out += text + ";" }
-            case .close:
-                if out.last == ";" { out.removeLast() }
-                out += "}"
+            case .close(let hasSemicolon):
+                if out.utf8.last == UInt8(ascii: ";") { out.removeLast() }
+                out += hasSemicolon ? "};" : "}"
             }
         }
         return out
@@ -274,7 +318,8 @@ enum CSSStyleEngine {
         case open([StyleToken])
         /// 以 `;`、`}` 或输入结尾收尾的声明，不含分号。
         case declaration([StyleToken])
-        case close
+        /// LESS 的规则集变量 `@r: { … };` 以分号收尾，其余块没有。
+        case close(hasSemicolon: Bool)
     }
 
     /// 逐句回调，`depth` 为该句所在的嵌套层级。圆括号、方括号内的 `{ } ;` 属于语句内容。
@@ -287,13 +332,16 @@ enum CSSStyleEngine {
         var depth = 0
         var parenDepth = 0
         var bracketDepth = 0
+        /// 尚未闭合的各层块是否为规则集变量。
+        var isRulesetVariable: [Bool] = []
 
         func flushDeclaration() {
             if !buffer.isEmpty { body(.declaration(buffer), depth) }
             buffer.removeAll()
         }
 
-        for token in try lexer.tokenize() {
+        let tokens = try lexer.tokenize()
+        for (index, token) in tokens.enumerated() {
             if buffer.isEmpty, case .comment(let raw, _) = token.kind {
                 body(.comment(raw), depth)
                 continue
@@ -306,13 +354,15 @@ enum CSSStyleEngine {
                 switch c {
                 case "{":
                     body(.open(buffer), depth)
+                    isRulesetVariable.append(buffer.first?.word?.hasPrefix("@") == true && buffer.last?.isPunct(":") == true)
                     buffer.removeAll()
                     depth += 1
                 case "}":
                     flushDeclaration()
                     guard depth > 0 else { throw FormatterError.malformed("多余的 }") }
                     depth -= 1
-                    body(.close, depth)
+                    let hasSemicolon = isRulesetVariable.removeLast() && index + 1 < tokens.count && tokens[index + 1].isPunct(";")
+                    body(.close(hasSemicolon: hasSemicolon), depth)
                 default:
                     flushDeclaration()
                 }
