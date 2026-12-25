@@ -422,4 +422,16 @@ final class YAMLToJSONTests: XCTestCase {
             XCTAssertEqual(text.utf8.count, 300_000 * 16)
         }
     }
+
+    func testDuplicateKeysAreRejectedWithPosition() {
+        for (yaml, line, column) in [("a: 1\nb: 2\na: 3", 3, 1), ("x: {a: 1, \"a\": 2}", 1, 11)] {
+            XCTAssertThrowsError(try YAMLToJSONLogic.convert(yaml)) { error in
+                XCTAssertEqual(
+                    error as? YAMLToJSONLogic.ParseError,
+                    YAMLToJSONLogic.ParseError(message: "重复的键：a", line: line, column: column)
+                )
+            }
+        }
+        XCTAssertNoThrow(try YAMLToJSONLogic.convert("a: {k: 1}\nb: {k: 2}"))
+    }
 }

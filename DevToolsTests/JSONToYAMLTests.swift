@@ -192,4 +192,8 @@ final class JSONToYAMLTests: XCTestCase {
             XCTAssertEqual(Array(value.unicodeScalars), Array(text.unicodeScalars))
         }
     }
+
+    func testDuplicateKeysKeepTheLastValue() throws {
+        XCTAssertEqual(try JSONToYAMLLogic.convert(#"{"a":1,"b":2,"a":3}"#), "a: 3\nb: 2")
+    }
 }

@@ -4,9 +4,9 @@ import Foundation
 /// 发射器只输出合法 YAML：块风格、2 空格缩进；会按需给字符串加双引号，保证往返解析结果一致。
 enum JSONToYAMLLogic {
 
-    /// 解析 JSON 字符串并转换为 YAML 字符串。
+    /// 解析 JSON 字符串并转换为 YAML 字符串；YAML 不允许重复的键，与 `JSON.parse` 一样保留最后一个。
     static func convert(_ json: String) throws -> String {
-        try DeepStack.run { emit(try JSONDocument.parse(json, duplicateKeys: .keepAll)) }
+        try DeepStack.run { emit(try JSONDocument.parse(json, duplicateKeys: .lastWins)) }
     }
 
     /// 把 JSON 值模型发射为 YAML 字符串（无尾随换行）。

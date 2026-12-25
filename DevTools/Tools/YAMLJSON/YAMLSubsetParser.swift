@@ -123,6 +123,10 @@ extension YAMLToJSONLogic {
             }
         }
 
+        private func checkUnique(_ key: String, in keys: inout Set<ExactKey>, _ line: SourceLine, at position: Int) throws {
+            guard keys.insert(ExactKey(key)).inserted else { throw error("重复的键：\(key)", line, at: position) }
+        }
+
         // MARK: 文档
 
         mutating func parseDocument() throws -> JSONValue {
@@ -208,9 +212,12 @@ extension YAMLToJSONLogic {
             defer { depth -= 1 }
             let indent = firstPosition - firstLine.start
             var members: [JSONMember] = []
+            var keys: Set<ExactKey> = []
             var line = firstLine
+            var position = firstPosition
             var entry = firstEntry
             while true {
+                try checkUnique(entry.key, in: &keys, line, at: position)
                 let value = try parseMappingValue(line, at: skipBlanks(from: entry.end, line), indent: indent)
                 members.append(JSONMember(key: entry.key, value: value))
                 guard let next = try peekLine(), next.indent >= indent else { break }
@@ -221,6 +228,7 @@ extension YAMLToJSONLogic {
                     throw error("期望键值对（缺少 ':'）", next.source, at: next.content)
                 }
                 line = next.source
+                position = next.content
                 entry = nextEntry
             }
             return .object(members)
@@ -388,7 +396,9 @@ extension YAMLToJSONLogic {
             defer { depth -= 1 }
             position += 1
             var members: [JSONMember] = []
+            var keys: Set<ExactKey> = []
             while let first = flowScalar(line, &position), first != "}" {
+                let start = position
                 let key: String
                 if first == "\"" || first == "'" {
                     let quoted = try parseQuoted(line, at: position)
@@ -397,6 +407,7 @@ extension YAMLToJSONLogic {
                 } else {
                     key = try parseFlowPlain(line, &position)
                 }
+                try checkUnique(key, in: &keys, line, at: start)
                 members.append(JSONMember(key: key, value: try parseFlowMappingValue(line, &position)))
                 let separator = flowScalar(line, &position)
                 if separator == "," {

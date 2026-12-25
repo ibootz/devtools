@@ -33,6 +33,9 @@ enum JSON2CSVLogic {
         }
     }
 
+    /// 单元格总数上限：各行的键互不相同时，表格大小是「行数 × 列数」，很小的输入也能撑满内存。
+    static let maxCells = 10_000_000
+
     static func convert(_ json: String, options: Options = Options()) throws -> String {
         let delimiter = try validatedDelimiter(options.delimiter)
         let table = try DeepStack.run {
@@ -73,6 +76,11 @@ enum JSON2CSVLogic {
                             headers.append(member.key)
                         }
                     }
+                }
+                guard items.count * headers.count <= maxCells else {
+                    throw JSON2CSVError.unsupportedStructure(
+                        "各行的键差异太大：表格会有 \(items.count) 行 × \(headers.count) 列，超出可输出的范围"
+                    )
                 }
                 let rows = items.map { objectValues($0, headers: headers) }
                 return (headers, rows)

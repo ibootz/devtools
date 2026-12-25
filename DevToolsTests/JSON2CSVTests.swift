@@ -126,4 +126,11 @@ final class JSON2CSVTests: XCTestCase {
             }
         }
     }
+
+    func testSparseTableBeyondLimitIsRejected() {
+        let json = "[" + (0..<4000).map { "{\"k\($0)\":1}" }.joined(separator: ",") + "]"
+        XCTAssertThrowsError(try JSON2CSVLogic.convert(json)) { error in
+            XCTAssertTrue(error.localizedDescription.contains("4000 行 × 4000 列"), error.localizedDescription)
+        }
+    }
 }
