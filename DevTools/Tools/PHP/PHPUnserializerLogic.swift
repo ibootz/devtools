@@ -40,36 +40,37 @@ enum PHPUnserializerLogic {
     }
 
     static func convert(_ input: String, options: Options = Options()) throws -> String {
-        let value = try parse(input, includeClassName: options.includeClassName)
-        return JSONDocument.serialize(value, indent: options.prettyPrinted ? "  " : nil)
+        try DeepStack.run {
+            let value = try parse(input, includeClassName: options.includeClassName)
+            return JSONDocument.serialize(value, indent: options.prettyPrinted ? "  " : nil)
+        }
     }
 
+    /// 嵌套很深时，返回值的析构也要留在调用方的 `DeepStack.run` 里。
     static func parse(_ input: String, includeClassName: Bool = false) throws -> JSONValue {
         guard !input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             throw ParseError.emptyInput
         }
-        var reader = PHPUnserializerReader(bytes: Array(input.utf8), includeClassName: includeClassName)
-        reader.skipWhitespace()
-        let value = try reader.parseValue()
-        reader.skipWhitespace()
-        guard reader.isAtEnd else {
-            throw ParseError.syntaxError("末尾存在多余内容", offset: reader.position)
+        return try DeepStack.run {
+            var reader = PHPUnserializerReader(bytes: Array(input.utf8), includeClassName: includeClassName)
+            reader.skipWhitespace()
+            let value = try reader.parseValue()
+            reader.skipWhitespace()
+            guard reader.isAtEnd else {
+                throw ParseError.syntaxError("末尾存在多余内容", offset: reader.position)
+            }
+            return value
         }
-        return value
     }
 }
 
 // MARK: - 字节级读取器
 
-private enum PHPUnserializerKey: Equatable {
-    case int(Int64)
-    case string(String)
-}
-
 private struct PHPUnserializerReader {
     let bytes: [UInt8]
     var position = 0
     let includeClassName: Bool
+    private var depth = 0
 
     var isAtEnd: Bool { position >= bytes.count }
 
@@ -149,7 +150,8 @@ private struct PHPUnserializerReader {
             try expect(0x3A, "':'")
             let token = try readToken(until: 0x3B)
             try expect(0x3B, "';'")
-            guard let value = Double(token) else {
+            // Double 还接受 PHP 不认的十六进制浮点写法。
+            guard !token.contains(where: { $0 == "x" || $0 == "X" }), let value = Double(token) else {
                 throw PHPUnserializerLogic.ParseError.syntaxError("无效的浮点数 '\(token)'", offset: start)
             }
             guard value.isFinite else {
@@ -172,18 +174,9 @@ private struct PHPUnserializerReader {
             try expect(0x3A, "':'")
             let count = try readLength(what: "数组元素个数")
             try expect(0x7B, "'{'")
-            var entries: [(key: PHPUnserializerKey, value: JSONValue)] = []
-            for _ in 0..<count {
-                let key = try parseKey(normalizeNumericStrings: true)
-                let value = try parseValue()
-                if let existing = entries.firstIndex(where: { $0.key == key }) {
-                    entries[existing].value = value
-                } else {
-                    entries.append((key: key, value: value))
-                }
-            }
-            try expect(0x7D, "'}'")
-            return resolveArray(entries)
+            var entries = PHPArrayBuilder()
+            try parseEntries(count: count, into: &entries, from: start)
+            return entries.arrayValue
 
         case 0x4F: // O:8:"stdClass":1:{...}
             position += 1
@@ -195,26 +188,12 @@ private struct PHPUnserializerReader {
             try expect(0x3A, "':'")
             let count = try readLength(what: "属性个数")
             try expect(0x7B, "'{'")
-            var members: [JSONMember] = []
+            var entries = PHPArrayBuilder()
             if includeClassName {
-                members.append(JSONMember(key: "__class", value: .string(className)))
+                entries.set(.string("__class"), .string(className))
             }
-            for _ in 0..<count {
-                let key = try parseKey(normalizeNumericStrings: false)
-                let value = try parseValue()
-                let keyString: String
-                switch key {
-                case .int(let intKey): keyString = String(intKey)
-                case .string(let stringKey): keyString = stringKey
-                }
-                if let existing = members.firstIndex(where: { $0.key == keyString }) {
-                    members[existing].value = value
-                } else {
-                    members.append(JSONMember(key: keyString, value: value))
-                }
-            }
-            try expect(0x7D, "'}'")
-            return .object(members)
+            try parseEntries(count: count, into: &entries, from: start)
+            return entries.objectValue
 
         default:
             throw PHPUnserializerLogic.ParseError.syntaxError(
@@ -224,9 +203,23 @@ private struct PHPUnserializerReader {
         }
     }
 
+    /// 读取 count 组键值与末尾的 '}'；start 为所属容器的起始偏移。
+    private mutating func parseEntries(count: Int, into entries: inout PHPArrayBuilder, from start: Int) throws {
+        depth += 1
+        defer { depth -= 1 }
+        guard depth <= PHPText.maxDepth else {
+            throw PHPUnserializerLogic.ParseError.syntaxError("嵌套超过 \(PHPText.maxDepth) 层", offset: start)
+        }
+        for _ in 0..<count {
+            let key = try parseKey()
+            entries.set(key, try parseValue())
+        }
+        try expect(0x7D, "'}'")
+    }
+
     // MARK: 键与长度
 
-    mutating func parseKey(normalizeNumericStrings: Bool) throws -> PHPUnserializerKey {
+    mutating func parseKey() throws -> PHPArrayKey {
         let start = position
         guard let tag = peek() else {
             throw PHPUnserializerLogic.ParseError.syntaxError("意外的输入结束（期望数组键）", offset: position)
@@ -252,10 +245,7 @@ private struct PHPUnserializerReader {
             let text = try readBytesAsString(count: length)
             try expect(0x22, "'\"'")
             try expect(0x3B, "';'")
-            if normalizeNumericStrings, let intValue = Int64(text), String(intValue) == text {
-                return .int(intValue)
-            }
-            return .string(text)
+            return PHPArrayKey(normalizing: text)
         default:
             throw PHPUnserializerLogic.ParseError.syntaxError("数组键必须是 i 或 s 类型", offset: position)
         }
@@ -288,7 +278,7 @@ private struct PHPUnserializerReader {
             )
         }
         let slice = bytes[position..<(position + count)]
-        guard let text = String(bytes: slice, encoding: .utf8) else {
+        guard let text = PHPText.strictUTF8(slice) else {
             throw PHPUnserializerLogic.ParseError.invalidUTF8(offset: start)
         }
         position += count
@@ -307,35 +297,6 @@ private struct PHPUnserializerReader {
             throw PHPUnserializerLogic.ParseError.syntaxError("缺少终止符 '\(description)'", offset: start)
         }
         return String(decoding: buffer, as: UTF8.self)
-    }
-
-    // MARK: 数组/对象收敛
-
-    func resolveArray(_ entries: [(key: PHPUnserializerKey, value: JSONValue)]) -> JSONValue {
-        var isList = true
-        for (offset, entry) in entries.enumerated() {
-            guard case .int(let key) = entry.key, key == Int64(offset) else {
-                isList = false
-                break
-            }
-        }
-        if isList {
-            return .array(entries.map { $0.value })
-        }
-        var members: [JSONMember] = []
-        for entry in entries {
-            let keyString: String
-            switch entry.key {
-            case .int(let intKey): keyString = String(intKey)
-            case .string(let stringKey): keyString = stringKey
-            }
-            if let existing = members.firstIndex(where: { $0.key == keyString }) {
-                members[existing].value = entry.value
-            } else {
-                members.append(JSONMember(key: keyString, value: entry.value))
-            }
-        }
-        return .object(members)
     }
 
     static func display(byte: UInt8) -> String {

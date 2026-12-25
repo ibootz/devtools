@@ -308,6 +308,175 @@ final class CurlToCodeTests: XCTestCase {
         XCTAssertEqual(CurlToCodeLogic.swiftLiteral("a\"b\\c\nd\te\u{01}"), #""a\"b\\c\nd\te\u{0001}""#)
     }
 
+    // MARK: 与 curl 8.7.1 实际请求对照
+
+    func testANSIQuoting() throws {
+        XCTAssertEqual(
+            try CurlToCodeLogic.tokenize(#"curl $'\xE4\xB8\xAD\u4e2d\ud83d\ude00\'\101\e\?' $"a b""#),
+            ["curl", "中中😀'A\u{1B}?", "a b"]
+        )
+    }
+
+    func testShellOperatorsEndCommand() throws {
+        for tail in ["| jq .", "; echo x", "&& echo x", "&"] {
+            XCTAssertEqual(try CurlToCodeLogic.tokenize("curl https://e.com \(tail)"), ["curl", "https://e.com"])
+        }
+        XCTAssertEqual(try CurlToCodeLogic.tokenize("curl https://e.com/?a=1&b=2").last, "https://e.com/?a=1&b=2")
+    }
+
+    func testQuoteFollowedByCombiningMark() throws {
+        XCTAssertEqual(try CurlToCodeLogic.tokenize("curl '\u{301}a' b"), ["curl", "\u{301}a", "b"])
+    }
+
+    func testWindowsLineContinuation() throws {
+        let request = try CurlToCodeLogic.parse("curl https://e.com \\\r\n -H 'A: 1' \\\r\n -d x")
+        XCTAssertEqual(request.headers.first, CurlHeader(name: "A", value: "1"))
+        XCTAssertEqual(request.body, "x")
+    }
+
+    func testCombinedShortOptions() throws {
+        let request = try CurlToCodeLogic.parse("curl -sSkLXPUT -so /dev/null -d '-abc=1' https://e.com")
+        XCTAssertEqual(request.method, "PUT")
+        XCTAssertEqual(request.url, "https://e.com")
+        XCTAssertEqual(request.body, "-abc=1")
+        XCTAssertTrue(request.insecure)
+        XCTAssertTrue(request.followRedirects)
+    }
+
+    func testOptionValuesAreNotURLs() throws {
+        for options in ["--max-redirs 5", "-C -", "-K cfg", "--noproxy '*'", "--resolve a:1:b", "-m 3 -w '%{http_code}'"] {
+            XCTAssertEqual(try CurlToCodeLogic.parse("curl \(options) https://e.com").url, "https://e.com", options)
+        }
+        XCTAssertEqual(try CurlToCodeLogic.parse("curl https://a.com --next https://b.com -d x").method, "GET")
+    }
+
+    func testHeaderPrecedence() throws {
+        XCTAssertEqual(try headers("-A a -A b -b x=1 -b y=2 -b jar.txt -e 'http://r;auto'"), [
+            "User-Agent: b", "Cookie: x=1; y=2", "Referer: http://r",
+        ])
+        XCTAssertEqual(try headers("-H 'user-agent: h' -A a -H 'Cookie: h=1' -b x=1"), ["user-agent: h", "Cookie: h=1"])
+        XCTAssertEqual(try headers("-H 'X-None:' -H 'X-Empty;' -H Bad"), ["X-Empty: "])
+        XCTAssertEqual(try headers("-H 'Content-Type:' -d a"), [])
+        XCTAssertEqual(try headers("-r 0-9 --oauth2-bearer t"), ["Range: bytes=0-9", "Authorization: Bearer t"])
+        XCTAssertNil(try CurlToCodeLogic.parse("curl https://e.com -u u:p -H 'Authorization: Z'").username)
+    }
+
+    func testBodyJoining() throws {
+        XCTAssertEqual(try body("-d '' -d a"), "a")
+        XCTAssertEqual(try body("-d a -d '' -d b"), "a&&b")
+        XCTAssertEqual(try body(#"--json '{"a":1' --json ',"b":2}'"#), #"{"a":1,"b":2}"#)
+        XCTAssertEqual(try body("--data-raw @x"), "@x")
+        XCTAssertEqual(try body("--data-urlencode '=a b'"), "a%20b")
+    }
+
+    func testQueryPlacement() throws {
+        XCTAssertEqual(try CurlToCodeLogic.parse("curl -G -d a=1 'https://e.com/p#f'").url, "https://e.com/p?a=1#f")
+        XCTAssertEqual(try CurlToCodeLogic.parse("curl -G -d a=1 'https://e.com/p?'").url, "https://e.com/p?a=1")
+        XCTAssertEqual(
+            try CurlToCodeLogic.parse("curl 'https://e.com/p?x=1' --url-query 'a=b c'").url, "https://e.com/p?x=1&a=b%20c"
+        )
+    }
+
+    func testBodyFromFile() throws {
+        let request = try CurlToCodeLogic.parse("curl https://e.com -d a=1 -d @/tmp/f")
+        XCTAssertEqual(request.method, "POST")
+        XCTAssertNil(request.body)
+        XCTAssertEqual(request.bodyParts, [
+            CurlBodyPart(text: "a=1&", isFile: false),
+            CurlBodyPart(text: "/tmp/f", isFile: true, encoding: .strippingNewlines),
+        ])
+        assertOutput(request, .python, contains: #"data = "a=1&".encode("utf-8") + open("/tmp/f", "rb").read().translate(None, b"\r\n")"#)
+        assertOutput(request, .go, contains: #"data, err := os.ReadFile("/tmp/f")"#)
+        assertOutput(request, .swift, contains: #"body.append(try Data(contentsOf: URL(fileURLWithPath: "/tmp/f")).filter { $0 != 0x0A && $0 != 0x0D })"#)
+        assertOutput(request, .javascript, contains: #"body: new Blob(["a=1&", (await fileInput.files[0].text()).replace(/[\r\n]/g, "")]),"#)
+
+        let binary = try CurlToCodeLogic.parse("curl https://e.com --data-binary @/tmp/f")
+        XCTAssertEqual(binary.bodyParts, [CurlBodyPart(text: "/tmp/f", isFile: true)])
+        let encoded = try CurlToCodeLogic.parse("curl https://e.com --data-urlencode n@/tmp/f")
+        XCTAssertEqual(encoded.bodyParts, [
+            CurlBodyPart(text: "n=", isFile: false), CurlBodyPart(text: "/tmp/f", isFile: true, encoding: .urlEncoded),
+        ])
+        let upload = try CurlToCodeLogic.parse("curl -T /tmp/f https://e.com/d/")
+        XCTAssertEqual(upload.method, "PUT")
+        XCTAssertEqual(upload.url, "https://e.com/d/f")
+    }
+
+    func testFormParameters() throws {
+        let request = try CurlToCodeLogic.parse(
+            #"curl https://e.com -H 'Content-Type: multipart/form-data' -F 'a=@/tmp/f;type=image/png;filename=n.png' -F 'b="x;y"' -F 'c=x;y'"#
+        )
+        XCTAssertTrue(request.headers.isEmpty)
+        XCTAssertEqual(request.formFields, [
+            CurlFormField(name: "a", value: "/tmp/f", isFile: true, filename: "n.png", contentType: "image/png"),
+            CurlFormField(name: "b", value: "x;y", isFile: false),
+            CurlFormField(name: "c", value: "x", isFile: false),
+        ])
+    }
+
+    /// 每个文件都要有自己的变量，否则生成的 Swift 重复声明、编译不过。
+    func testMultipleFormFiles() throws {
+        let request = try CurlToCodeLogic.parse("curl https://e.com -F a=@/tmp/a.png -F b=@/tmp/b.png")
+        assertOutput(request, .swift, contains: #"let fileData2 = try Data(contentsOf: fileURL2)"#)
+        assertOutput(request, .javascript, contains: #"formData.append("b", fileInput.files[1]); // file: /tmp/b.png"#)
+        assertOutput(request, .go, contains: #"part, err := writer.CreateFormFile("b", "b.png")"#)
+        assertOutput(request, .go, contains: "io.Copy(part, file)")
+    }
+
+    func testPythonForms() throws {
+        // 没有文件时也要走 files 参数，requests 才会按 multipart 发送。
+        assertOutput(try CurlToCodeLogic.parse("curl https://e.com -F a=1"), .python, contains: #"    "a": (None, "1"),"#)
+        assertOutput(try CurlToCodeLogic.parse("curl https://e.com -F a=1 -F a=2"), .python, contains: """
+        files = [
+            ("a", (None, "1")),
+            ("a", (None, "2")),
+        ]
+        """)
+    }
+
+    func testRepeatedHeadersAreMerged() throws {
+        let request = try CurlToCodeLogic.parse("curl https://e.com -H 'X: 1' -H 'x: 2'")
+        assertOutput(request, .swift, contains: #"request.setValue("1, 2", forHTTPHeaderField: "X")"#)
+        assertOutput(request, .python, contains: #""X": "1, 2","#)
+        assertOutput(request, .javascript, contains: #""X": "1, 2","#)
+        assertOutput(request, .go, contains: #"req.Header.Add("x", "2")"#)
+    }
+
+    func testNonASCIIText() throws {
+        let request = try CurlToCodeLogic.parse("curl https://e.com -u '用:密' -d 中")
+        assertOutput(request, .python, contains: #"data = "中".encode("utf-8")"#)
+        assertOutput(request, .python, contains: #"auth=("用".encode("utf-8"), "密".encode("utf-8"))"#)
+        assertOutput(request, .javascript, contains: #""Authorization": "Basic 55SoOuWvhg==""#)
+    }
+
+    func testLanguageSpecificBehavior() throws {
+        assertOutput(try CurlToCodeLogic.parse("curl -IL https://e.com"), .python, contains: "requests.head(url, allow_redirects=True)")
+        let request = try CurlToCodeLogic.parse("curl --compressed https://e.com -H 'Host: x.y'")
+        assertOutput(request, .go, contains: #"req.Host = "x.y""#)
+        XCTAssertFalse(CurlToCodeLogic.generate(request, language: .go).contains("Accept-Encoding"))
+    }
+
+    func testPercentEncodeScales() throws {
+        assertScales {
+            XCTAssertEqual(CurlToCodeLogic.percentEncode(String(repeating: "中 &", count: 200_000)).utf8.count, 3_000_000)
+        }
+    }
+
+    private func headers(_ options: String) throws -> [String] {
+        try CurlToCodeLogic.parse("curl https://e.com \(options)").headers.map { "\($0.name): \($0.value)" }
+    }
+
+    private func body(_ options: String) throws -> String? {
+        try CurlToCodeLogic.parse("curl https://e.com \(options)").body
+    }
+
+    private func assertOutput(
+        _ request: CurlRequest, _ language: CurlTargetLanguage, contains expected: String,
+        file: StaticString = #filePath, line: UInt = #line
+    ) {
+        let output = CurlToCodeLogic.generate(request, language: language)
+        XCTAssertTrue(output.contains(expected), output, file: file, line: line)
+    }
+
     private func assertParseError(_ input: String, equals expected: CurlParseError, file: StaticString = #filePath, line: UInt = #line) {
         XCTAssertThrowsError(try CurlToCodeLogic.parse(input), file: file, line: line) { error in
             XCTAssertEqual(error as? CurlParseError, expected, file: file, line: line)

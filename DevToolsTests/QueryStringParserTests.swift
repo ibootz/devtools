@@ -248,4 +248,50 @@ final class QueryStringParserTests: XCTestCase {
         """
         XCTAssertEqual(QueryStringParserLogic.json(ordered), prettyExpected)
     }
+
+    /// 分隔符后面跟组合字符时，两者是同一个 Character，仍要按分隔符切开。
+    func testSeparatorFollowedByCombiningMark() throws {
+        let parsed = try QueryStringParserLogic.parse("https://h?q=\u{301}a&\u{301}b=1")
+        XCTAssertEqual(parsed.queryItems, [
+            QueryStringParserLogic.QueryItem(name: "q", value: "\u{301}a"),
+            QueryStringParserLogic.QueryItem(name: "\u{301}b", value: "1"),
+        ])
+    }
+
+    /// 参数值里有路径或网址的纯查询串，不能当成路径或带协议的 URL。
+    func testBareQueryWithPathOrURLValue() throws {
+        let path = try QueryStringParserLogic.parse("next=/a/b&x=1")
+        XCTAssertEqual(path.path, "")
+        XCTAssertEqual(path.queryItems, [
+            QueryStringParserLogic.QueryItem(name: "next", value: "/a/b"),
+            QueryStringParserLogic.QueryItem(name: "x", value: "1"),
+        ])
+        let url = try QueryStringParserLogic.parse("url=https://e.com/?x=1")
+        XCTAssertNil(url.scheme)
+        XCTAssertEqual(url.queryItems, [QueryStringParserLogic.QueryItem(name: "url", value: "https://e.com/?x=1")])
+        XCTAssertEqual(try QueryStringParserLogic.parse("/go/https://x").path, "/go/https://x")
+    }
+
+    func testAuthorityDelimiters() throws {
+        // 用户信息到最后一个 @ 为止，与 WHATWG URL 标准一致。
+        let parsed = try QueryStringParserLogic.parse("https://a@b@c/")
+        XCTAssertEqual(parsed.username, "a@b")
+        XCTAssertEqual(parsed.host, "c")
+        XCTAssertThrowsError(try QueryStringParserLogic.parse("https://::1/")) { error in
+            XCTAssertEqual(error as? QueryStringParserError, .invalidHost("::1"))
+        }
+    }
+
+    func testGroupsNamesByBytes() throws {
+        let parsed = try QueryStringParserLogic.parse("\u{e9}=1&e\u{301}=2&\u{e9}=3")
+        XCTAssertEqual(parsed.groupedQuery.map(\.values), [["1", "3"], ["2"]])
+    }
+
+    func testRepeatedNameScales() throws {
+        let query = (0..<100_000).map { "a=\($0)" }.joined(separator: "&")
+        try assertScales {
+            let parsed = try QueryStringParserLogic.parse(query)
+            XCTAssertEqual(parsed.groupedQuery.first?.values.count, 100_000)
+        }
+    }
 }

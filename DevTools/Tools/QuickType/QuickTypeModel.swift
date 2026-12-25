@@ -2,151 +2,136 @@ import Foundation
 
 // MARK: - 推断出的类型
 
-indirect enum QuickTypeInferredType: Equatable {
+indirect enum QuickTypeInferredType: Hashable {
     case null
     case bool
     case int
     case double
     case string
+    /// 没有任何样本可供推断，例如空数组的元素。
     case any
     case array(QuickTypeInferredType)
-    case object([QuickTypeInferredField])
+    /// 关联值是 `QuickTypeSchema.shapes` 的下标；字段完全相同的对象共用一个下标。
+    case object(Int)
     case union([QuickTypeInferredType])
 }
 
-struct QuickTypeInferredField: Equatable {
+struct QuickTypeInferredField: Hashable {
     let name: String
-    var type: QuickTypeInferredType
-    var optional: Bool
+    let type: QuickTypeInferredType
+    let optional: Bool
 }
 
-// MARK: - 推断、合并与命名
+struct QuickTypeSchema {
+    let root: QuickTypeInferredType
+    let shapes: [[QuickTypeInferredField]]
+}
+
+// MARK: - 推断
+
+/// 同一位置上见过的全部样本。先把样本全部登记，再一次得出类型，
+/// 耗时与 JSON 大小成正比，不必反复合并、比较整棵类型树。
+private final class QuickTypeEvidence {
+    private struct Field {
+        let name: String
+        let evidence: QuickTypeEvidence
+        var objectCount: Int
+        /// 最近一次出现在第几个对象里；同一对象内的重复键只计一次。
+        var lastObject: Int
+    }
+
+    private var hasNull = false
+    private var hasBool = false
+    private var hasInt = false
+    private var hasDouble = false
+    private var hasString = false
+    private var element: QuickTypeEvidence?
+    private var objectCount = 0
+    private var fields: [Field] = []
+    private var positions: [String: Int] = [:]
+
+    func observe(_ value: JSONValue) {
+        switch value {
+        case .null:
+            hasNull = true
+        case .bool:
+            hasBool = true
+        case .number(let text):
+            // 带小数点或指数、以及超出 Int 范围的整数都按 double 处理。
+            if Int(text) == nil { hasDouble = true } else { hasInt = true }
+        case .string:
+            hasString = true
+        case .array(let items):
+            let element = self.element ?? QuickTypeEvidence()
+            self.element = element
+            for item in items { element.observe(item) }
+        case .object(let members):
+            objectCount += 1
+            for member in members { observe(member) }
+        }
+    }
+
+    private func observe(_ member: JSONMember) {
+        let position = positions[member.key] ?? fields.count
+        if position == fields.count {
+            positions[member.key] = position
+            fields.append(Field(name: member.key, evidence: QuickTypeEvidence(), objectCount: 0, lastObject: 0))
+        }
+        if fields[position].lastObject != objectCount {
+            fields[position].lastObject = objectCount
+            fields[position].objectCount += 1
+        }
+        fields[position].evidence.observe(member.value)
+    }
+
+    func resolve(into shapes: inout QuickTypeShapeTable) -> QuickTypeInferredType {
+        var types: [QuickTypeInferredType] = []
+        if hasBool { types.append(.bool) }
+        if hasDouble { types.append(.double) } else if hasInt { types.append(.int) }
+        if hasString { types.append(.string) }
+        if let element { types.append(.array(element.resolve(into: &shapes))) }
+        if objectCount > 0 {
+            var resolved: [QuickTypeInferredField] = []
+            resolved.reserveCapacity(fields.count)
+            for field in fields {
+                resolved.append(QuickTypeInferredField(
+                    name: field.name,
+                    type: field.evidence.resolve(into: &shapes),
+                    optional: field.objectCount < objectCount
+                ))
+            }
+            types.append(.object(shapes.index(of: resolved)))
+        }
+        if hasNull { types.append(.null) }
+        switch types.count {
+        case 0: return .any
+        case 1: return types[0]
+        default: return .union(types)
+        }
+    }
+}
+
+private struct QuickTypeShapeTable {
+    private(set) var shapes: [[QuickTypeInferredField]] = []
+    private var indices: [[QuickTypeInferredField]: Int] = [:]
+
+    mutating func index(of shape: [QuickTypeInferredField]) -> Int {
+        if let index = indices[shape] { return index }
+        let index = shapes.count
+        indices[shape] = index
+        shapes.append(shape)
+        return index
+    }
+}
 
 enum QuickTypeModel {
 
-    static func infer(_ value: JSONValue) -> QuickTypeInferredType {
-        switch value {
-        case .null:
-            return .null
-        case .bool:
-            return .bool
-        case .number(let text):
-            return numberType(text)
-        case .string:
-            return .string
-        case .array(let elements):
-            guard var result = elements.first.map(infer) else { return .array(.any) }
-            for element in elements.dropFirst() {
-                result = merge(result, infer(element))
-            }
-            return .array(result)
-        case .object(let members):
-            var fields: [QuickTypeInferredField] = []
-            for member in members {
-                let type = infer(member.value)
-                if let index = fields.firstIndex(where: { $0.name == member.key }) {
-                    fields[index].type = merge(fields[index].type, type)
-                } else {
-                    fields.append(QuickTypeInferredField(name: member.key, type: type, optional: false))
-                }
-            }
-            return .object(fields)
-        }
-    }
-
-    /// 带小数点或指数、以及超出 Int 范围的整数都按 double 处理。
-    private static func numberType(_ text: String) -> QuickTypeInferredType {
-        Int(text) == nil ? .double : .int
-    }
-
-    static func merge(_ a: QuickTypeInferredType, _ b: QuickTypeInferredType) -> QuickTypeInferredType {
-        if a == b { return a }
-        if a == .any || b == .any { return .any }
-        switch (a, b) {
-        case (.int, .double), (.double, .int):
-            return .double
-        case (.array(let lhs), .array(let rhs)):
-            return .array(merge(lhs, rhs))
-        case (.object(let lhs), .object(let rhs)):
-            return .object(mergeFields(lhs, rhs))
-        default:
-            return normalizeUnion([a, b])
-        }
-    }
-
-    private static func mergeFields(_ a: [QuickTypeInferredField], _ b: [QuickTypeInferredField]) -> [QuickTypeInferredField] {
-        var result: [QuickTypeInferredField] = []
-        for field in a {
-            if let other = b.first(where: { $0.name == field.name }) {
-                result.append(QuickTypeInferredField(name: field.name, type: merge(field.type, other.type), optional: field.optional || other.optional))
-            } else {
-                result.append(QuickTypeInferredField(name: field.name, type: field.type, optional: true))
-            }
-        }
-        for field in b where !a.contains(where: { $0.name == field.name }) {
-            result.append(QuickTypeInferredField(name: field.name, type: field.type, optional: true))
-        }
-        return result
-    }
-
-    private static func unionRank(_ type: QuickTypeInferredType) -> Int {
-        switch type {
-        case .bool: return 0
-        case .int: return 1
-        case .double: return 2
-        case .string: return 3
-        case .array: return 4
-        case .object: return 5
-        case .null: return 6
-        case .union: return 7
-        case .any: return 8
-        }
-    }
-
-    static func normalizeUnion(_ types: [QuickTypeInferredType]) -> QuickTypeInferredType {
-        var flat: [QuickTypeInferredType] = []
-        for type in types {
-            if case .union(let members) = type {
-                flat.append(contentsOf: members)
-            } else {
-                flat.append(type)
-            }
-        }
-        if flat.contains(.any) { return .any }
-        var unique: [QuickTypeInferredType] = []
-        for type in flat where !unique.contains(type) {
-            unique.append(type)
-        }
-        if unique.contains(.double) {
-            unique.removeAll { $0 == .int }
-        }
-        var objects: [QuickTypeInferredType] = []
-        var arrays: [QuickTypeInferredType] = []
-        var others: [QuickTypeInferredType] = []
-        for type in unique {
-            switch type {
-            case .object: objects.append(type)
-            case .array: arrays.append(type)
-            default: others.append(type)
-            }
-        }
-        if objects.count > 1 {
-            var merged = objects[0]
-            for object in objects.dropFirst() { merged = merge(merged, object) }
-            others.append(merged)
-        } else if let object = objects.first {
-            others.append(object)
-        }
-        if arrays.count > 1 {
-            var merged = arrays[0]
-            for array in arrays.dropFirst() { merged = merge(merged, array) }
-            others.append(merged)
-        } else if let array = arrays.first {
-            others.append(array)
-        }
-        if others.isEmpty { return .any }
-        if others.count == 1 { return others[0] }
-        return .union(others.sorted { unionRank($0) < unionRank($1) })
+    static func infer(_ value: JSONValue) -> QuickTypeSchema {
+        let evidence = QuickTypeEvidence()
+        evidence.observe(value)
+        var table = QuickTypeShapeTable()
+        let root = evidence.resolve(into: &table)
+        return QuickTypeSchema(root: root, shapes: table.shapes)
     }
 
     static func stripNull(_ type: QuickTypeInferredType) -> (type: QuickTypeInferredType, nullable: Bool) {
@@ -171,12 +156,33 @@ enum QuickTypeModel {
 
     // MARK: 命名
 
+    /// 可以出现在标识符里的字母与数字。排除 `²`、`①` 这类数字：Python、Go、TypeScript 都不接受。
+    static func isNameScalar(_ scalar: Unicode.Scalar) -> Bool {
+        let properties = scalar.properties
+        guard properties.isIDContinue else { return false }
+        switch properties.generalCategory {
+        case .connectorPunctuation, .otherPunctuation, .otherNumber: return false
+        default: return true
+        }
+    }
+
+    /// Go 的标识符只认字母（L 类）与十进制数字（Nd 类）。
+    static func isGoNameScalar(_ scalar: Unicode.Scalar) -> Bool {
+        switch scalar.properties.generalCategory {
+        case .uppercaseLetter, .lowercaseLetter, .titlecaseLetter, .modifierLetter, .otherLetter, .decimalNumber:
+            return true
+        default:
+            return false
+        }
+    }
+
     static func splitWords(_ raw: String) -> [String] {
         var words: [String] = []
         var current = ""
-        let characters = Array(raw)
+        let characters = Array(raw.precomposedStringWithCanonicalMapping)
         for (index, character) in characters.enumerated() {
-            if !character.isLetter && !character.isNumber {
+            guard character.isLetter || character.isNumber,
+                  let first = character.unicodeScalars.first, isNameScalar(first) else {
                 if !current.isEmpty {
                     words.append(current)
                     current = ""
@@ -193,7 +199,8 @@ enum QuickTypeModel {
                     current = ""
                 }
             }
-            current.append(character)
+            // 一个 Character 里可能还带着零宽连接符之类不能进标识符的标量。
+            current.unicodeScalars.append(contentsOf: character.unicodeScalars.filter(isNameScalar))
         }
         if !current.isEmpty { words.append(current) }
         return words
@@ -251,7 +258,7 @@ enum QuickTypeModel {
     static let swiftKeywords: Set<String> = [
         "associatedtype", "class", "deinit", "enum", "extension", "fileprivate", "func", "import",
         "init", "inout", "internal", "let", "open", "operator", "private", "protocol", "public",
-        "rethrows", "static", "struct", "subscript", "typealias", "var",
+        "precedencegroup", "rethrows", "static", "struct", "subscript", "typealias", "var",
         "break", "case", "continue", "default", "defer", "do", "else", "fallthrough", "for",
         "guard", "if", "in", "repeat", "return", "switch", "where", "while",
         "as", "catch", "false", "is", "nil", "super", "self", "throw", "throws", "true", "try",
@@ -265,47 +272,51 @@ enum QuickTypeModel {
         "try", "while", "with", "yield",
     ]
 
-    static func swiftPropertyName(_ key: String, used: inout Set<String>) -> String {
+    static func swiftPropertyName(_ key: String, used: inout QuickTypeNamePool) -> String {
         var name = camelCase(key)
         if name.isEmpty { name = "field" }
         if let first = name.first, first.isNumber { name = "_" + name }
         if swiftKeywords.contains(name) { name += "_" }
-        var candidate = name
-        var suffix = 2
-        while used.contains(candidate) {
-            candidate = "\(name)\(suffix)"
-            suffix += 1
-        }
-        used.insert(candidate)
-        return candidate
+        return used.claim(name)
     }
 
-    static func goFieldName(_ key: String, used: inout Set<String>) -> String {
-        var name = pascalCase(key)
+    static func goFieldName(_ key: String, used: inout QuickTypeNamePool) -> String {
+        var name = String(String.UnicodeScalarView(pascalCase(key).unicodeScalars.filter(isGoNameScalar)))
         if name.isEmpty { name = "Field" }
-        var candidate = name
-        var suffix = 2
-        while used.contains(candidate) {
-            candidate = "\(name)\(suffix)"
-            suffix += 1
-        }
-        used.insert(candidate)
-        return candidate
+        // encoding/json 只处理导出字段，即首字母为大写的字段；中文等没有大小写的文字要加前缀。
+        if name.unicodeScalars.first?.properties.generalCategory != .uppercaseLetter { name = "Field" + name }
+        return used.claim(name)
     }
 
-    static func pythonFieldName(_ key: String, used: inout Set<String>) -> String {
+    static func pythonFieldName(_ key: String, used: inout QuickTypeNamePool) -> String {
         var name = snakeCase(key)
         if name.isEmpty { name = "field" }
         if let first = name.first, first.isNumber { name = "_" + name }
         if pythonKeywords.contains(name) { name += "_" }
-        var candidate = name
-        var suffix = 2
-        while used.contains(candidate) {
-            candidate = "\(name)_\(suffix)"
-            suffix += 1
-        }
-        used.insert(candidate)
-        return candidate
+        return used.claim(name, separator: "_")
+    }
+}
+
+/// 分配互不相同的名字，重名时加最小的可用序号。
+struct QuickTypeNamePool {
+    private var used: Set<String>
+    /// 名字只增不减，所以下次可以从上次的序号接着找。
+    private var nextSuffix: [String: Int] = [:]
+
+    init(reserved: Set<String> = []) {
+        used = reserved
+    }
+
+    func contains(_ name: String) -> Bool { used.contains(name) }
+
+    mutating func insert(_ name: String) { used.insert(name) }
+
+    mutating func claim(_ name: String, separator: String = "") -> String {
+        if used.insert(name).inserted { return name }
+        var suffix = nextSuffix[name] ?? 2
+        while !used.insert("\(name)\(separator)\(suffix)").inserted { suffix += 1 }
+        nextSuffix[name] = suffix + 1
+        return "\(name)\(separator)\(suffix)"
     }
 }
 
@@ -318,96 +329,103 @@ final class QuickTypeRegistry {
     }
 
     private(set) var declarations: [Declaration] = []
-    private var shapes: [(type: QuickTypeInferredType, name: String)] = []
-    private var usedNames: Set<String> = []
-    private let rootName: String
+    private let schema: QuickTypeSchema
+    private let language: QuickTypeLanguage
+    private var names: [Int: String] = [:]
+    private var usedNames: QuickTypeNamePool
 
-    init(rootName: String, language: QuickTypeLanguage) {
-        self.rootName = rootName
-        usedNames.formUnion(Self.reservedNames(for: language))
+    /// `rootName` 须已通过 `reservedNames(for:)` 校验。
+    init(schema: QuickTypeSchema, rootName: String, language: QuickTypeLanguage) {
+        self.schema = schema
+        self.language = language
+        usedNames = QuickTypeNamePool(reserved: Self.reservedNames(for: language))
+        // 根不是对象时，根名字留给末尾的类型别名，嵌套类型也不能占用。
+        usedNames.insert(rootName)
+        if case .object(let shape) = schema.root {
+            declare(shape, name: rootName)
+        } else {
+            register(schema.root, preferred: rootName + "Element", parent: nil)
+        }
     }
 
-    private static func reservedNames(for language: QuickTypeLanguage) -> [String] {
+    /// 不能用作类型名的名字：关键字，以及生成的代码要引用的内置类型。
+    static func reservedNames(for language: QuickTypeLanguage) -> Set<String> {
         switch language {
         case .swift:
-            return ["String", "Int", "Double", "Bool", "Any", "AnyCodable", "Codable", "Data", "Date", "URL", "Error", "Array", "Dictionary", "Optional", "Character", "Float"]
+            return QuickTypeModel.swiftKeywords.union([
+                "String", "Int", "Double", "Bool", "Any", "AnyCodable", "Codable", "Data", "Date", "URL", "Error",
+                "Array", "Dictionary", "Optional", "Character", "Float",
+                "Self", "Type", "Protocol", "Encoder", "Decoder", "Encodable", "Decodable", "CodingKey", "CodingKeys",
+                "NSNull",
+            ])
         case .python:
-            return ["Any", "List", "Optional", "Union", "Dict", "Set", "Tuple", "Callable", "Iterable", "Iterator", "Sequence", "Mapping"]
-        case .go, .typescript:
-            return []
+            return QuickTypeModel.pythonKeywords.union([
+                "Any", "List", "Optional", "Union", "Dict", "Set", "Tuple", "Callable", "Iterable", "Iterator",
+                "Sequence", "Mapping", "str", "int", "float", "bool", "dataclass", "annotations",
+            ])
+        case .go:
+            return [
+                "break", "case", "chan", "const", "continue", "default", "defer", "else", "fallthrough", "for",
+                "func", "go", "goto", "if", "import", "interface", "map", "package", "range", "return", "select",
+                "struct", "switch", "type", "var", "bool", "int64", "float64", "string", "init", "main", "_",
+            ]
+        case .typescript:
+            return [
+                "any", "bigint", "boolean", "never", "null", "number", "object", "string", "symbol", "undefined",
+                "unknown", "void", "break", "case", "catch", "class", "const", "continue", "debugger", "default",
+                "delete", "do", "else", "enum", "export", "extends", "false", "finally", "for", "function", "if",
+                "import", "in", "instanceof", "new", "return", "super", "switch", "this", "throw", "true", "try",
+                "typeof", "var", "while", "with", "implements", "interface", "let", "package", "private",
+                "protected", "public", "static", "yield", "await",
+            ]
         }
     }
 
-    func name(for type: QuickTypeInferredType) -> String? {
-        shapes.first(where: { $0.type == type })?.name
+    /// 每种对象形状在初始化时都已登记。
+    func name(forShape shape: Int) -> String {
+        names[shape]!
     }
 
-    func build(root: QuickTypeInferredType) {
-        switch root {
-        case .object:
-            registerObject(root, preferred: rootName, force: true, parent: nil)
-        case .array(let element):
-            registerNested(element, preferred: rootName + "Element", parent: nil)
-        case .union(let members):
-            for member in members where member != .null {
-                registerNested(member, preferred: rootName + "Element", parent: nil)
-            }
-        default:
-            break
-        }
-    }
-
-    private func registerNested(_ type: QuickTypeInferredType, preferred: String, parent: String?) {
+    private func register(_ type: QuickTypeInferredType, preferred: String, parent: String?) {
         switch type {
-        case .object:
-            registerObject(type, preferred: preferred, force: false, parent: parent)
+        case .object(let shape):
+            guard names[shape] == nil else { return }
+            declare(shape, name: uniqueTypeName(preferred: preferred, parent: parent))
         case .array(let element):
-            registerNested(element, preferred: singularize(preferred), parent: parent)
+            register(element, preferred: singularize(preferred), parent: parent)
         case .union(let members):
-            for member in members where member != .null {
-                registerNested(member, preferred: preferred, parent: parent)
+            for member in members {
+                register(member, preferred: preferred, parent: parent)
             }
         default:
             break
         }
     }
 
-    private func registerObject(_ type: QuickTypeInferredType, preferred: String, force: Bool, parent: String?) {
-        if shapes.contains(where: { $0.type == type }) { return }
-        guard case .object(let fields) = type else { return }
-        let name: String
-        if force {
-            name = preferred
-            usedNames.insert(name)
-        } else {
-            name = uniqueTypeName(preferred: preferred, parent: parent)
-        }
-        shapes.append((type: type, name: name))
+    private func declare(_ shape: Int, name: String) {
+        names[shape] = name
+        let fields = schema.shapes[shape]
         declarations.append(Declaration(name: name, fields: fields))
         for field in fields {
-            let childPreferred = QuickTypeModel.pascalCase(field.name)
-            registerNested(field.type, preferred: childPreferred.isEmpty ? "Value" : childPreferred, parent: name)
+            let preferred = QuickTypeModel.pascalCase(field.name)
+            register(field.type, preferred: preferred.isEmpty ? "Value" : preferred, parent: name)
         }
     }
 
     private func uniqueTypeName(preferred: String, parent: String?) -> String {
-        let base = QuickTypeModel.sanitizedTypeName(preferred)
-        var candidate = base
-        if usedNames.contains(candidate) {
-            if let parent, !parent.isEmpty {
-                let prefixed = QuickTypeModel.sanitizedTypeName(parent + base)
-                if !usedNames.contains(prefixed) {
-                    candidate = prefixed
-                }
-            }
-            if usedNames.contains(candidate) {
-                var suffix = 2
-                while usedNames.contains("\(base)\(suffix)") { suffix += 1 }
-                candidate = "\(base)\(suffix)"
-            }
+        let base = typeName(preferred)
+        if usedNames.contains(base), let parent {
+            let prefixed = typeName(parent + base)
+            if !usedNames.contains(prefixed) { return usedNames.claim(prefixed) }
         }
-        usedNames.insert(candidate)
-        return candidate
+        return usedNames.claim(base)
+    }
+
+    private func typeName(_ raw: String) -> String {
+        let name = QuickTypeModel.sanitizedTypeName(raw)
+        guard language == .go else { return name }
+        let filtered = String(String.UnicodeScalarView(name.unicodeScalars.filter(QuickTypeModel.isGoNameScalar)))
+        return filtered.isEmpty ? "Type" : filtered
     }
 
     private func singularize(_ name: String) -> String {

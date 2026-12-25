@@ -35,8 +35,8 @@ enum QuickTypeRenderer {
                 return "(\(inner))[]"
             }
             return inner + "[]"
-        case .object:
-            return registry.name(for: type) ?? "Record<string, unknown>"
+        case .object(let shape):
+            return registry.name(forShape: shape)
         case .union(let members):
             return members.map { tsType($0, registry: registry) }.joined(separator: " | ")
         }
@@ -44,10 +44,8 @@ enum QuickTypeRenderer {
 
     private static func isValidTSIdentifier(_ text: String) -> Bool {
         guard let first = text.unicodeScalars.first else { return false }
-        let start = CharacterSet.letters.union(CharacterSet(charactersIn: "_$"))
-        let rest = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "_$"))
-        guard start.contains(first) else { return false }
-        return text.unicodeScalars.allSatisfy { rest.contains($0) }
+        guard first.properties.isIDStart || first == "_" || first == "$" else { return false }
+        return text.unicodeScalars.allSatisfy { $0.properties.isIDContinue || $0 == "$" }
     }
 
     private static func tsQuotedKey(_ key: String) -> String {
@@ -116,8 +114,8 @@ enum QuickTypeRenderer {
             return "AnyCodable"
         case .array(let element):
             return "[\(swiftType(element, registry: registry))]"
-        case .object:
-            return registry.name(for: type) ?? "AnyCodable"
+        case .object(let shape):
+            return registry.name(forShape: shape)
         case .union(let members):
             let nonNull = members.filter { $0 != .null }
             let nullable = nonNull.count != members.count
@@ -164,7 +162,7 @@ enum QuickTypeRenderer {
         var blocks: [String] = []
         for declaration in registry.declarations {
             var lines: [String] = ["struct \(declaration.name): Codable {"]
-            var used = Set<String>()
+            var used = QuickTypeNamePool()
             var properties: [(name: String, raw: String, type: String)] = []
             for field in declaration.fields {
                 let name = QuickTypeModel.swiftPropertyName(field.name, used: &used)
@@ -260,28 +258,32 @@ enum QuickTypeRenderer {
             return "string"
         case .array(let element):
             return "[]" + goType(element, registry: registry)
-        case .object:
-            return registry.name(for: type) ?? "interface{}"
+        case .object(let shape):
+            return registry.name(forShape: shape)
         }
     }
 
-    private static func escapeGoTag(_ key: String) -> String {
-        var out = ""
-        for character in key {
-            switch character {
-            case "\\": out += "\\\\"
-            case "\"": out += "\\\""
-            default: out.append(character)
-            }
+    /// encoding/json 只接受由字母、数字和部分标点组成的键名，其余键名（含空键）写进标签也不生效。
+    private static func isValidGoTagName(_ key: String) -> Bool {
+        !key.isEmpty && key.unicodeScalars.allSatisfy { scalar in
+            "!#$%&()*+-./:;<=>?@[]^_{|}~ ".unicodeScalars.contains(scalar) || QuickTypeModel.isGoNameScalar(scalar)
         }
-        return out
+    }
+
+    private static func goTag(_ key: String, optional: Bool) -> String {
+        guard isValidGoTagName(key) else {
+            return "// encoding/json cannot match key \(tsQuotedKey(key))"
+        }
+        // 单独的 "-" 表示忽略该字段，加逗号才表示键名就是 "-"。
+        let options = optional ? ",omitempty" : (key == "-" ? "," : "")
+        return "`json:\"\(key)\(options)\"`"
     }
 
     private static func renderGo(root: QuickTypeInferredType, registry: QuickTypeRegistry, rootName: String) -> String {
         var blocks: [String] = []
         for declaration in registry.declarations {
             var lines: [String] = ["type \(declaration.name) struct {"]
-            var used = Set<String>()
+            var used = QuickTypeNamePool()
             var rows: [(name: String, type: String, tag: String)] = []
             for field in declaration.fields {
                 let name = QuickTypeModel.goFieldName(field.name, used: &used)
@@ -291,10 +293,7 @@ enum QuickTypeRenderer {
                 if optional && !typeText.hasPrefix("[]") && typeText != "interface{}" {
                     typeText = "*" + typeText
                 }
-                var tag = "json:\"\(escapeGoTag(field.name))"
-                if optional { tag += ",omitempty" }
-                tag += "\""
-                rows.append((name: name, type: typeText, tag: "`" + tag + "`"))
+                rows.append((name: name, type: typeText, tag: goTag(field.name, optional: optional)))
             }
             let nameWidth = rows.map { $0.name.count }.max() ?? 0
             let typeWidth = rows.map { $0.type.count }.max() ?? 0
@@ -338,8 +337,8 @@ enum QuickTypeRenderer {
             return "Any"
         case .array(let element):
             return "List[\(pythonType(element, registry: registry))]"
-        case .object:
-            return registry.name(for: type) ?? "Any"
+        case .object(let shape):
+            return registry.name(forShape: shape)
         case .union(let members):
             let nonNull = members.filter { $0 != .null }
             let nullable = nonNull.count != members.count
@@ -366,7 +365,7 @@ enum QuickTypeRenderer {
             if declaration.fields.isEmpty {
                 lines.append("    pass")
             } else {
-                var used = Set<String>()
+                var used = QuickTypeNamePool()
                 for field in declaration.fields {
                     let name = QuickTypeModel.pythonFieldName(field.name, used: &used)
                     let type = pythonType(field.type, registry: registry, forceOptional: field.optional)

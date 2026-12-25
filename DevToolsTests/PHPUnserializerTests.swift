@@ -198,4 +198,51 @@ final class PHPUnserializerTests: XCTestCase {
             )
         }
     }
+
+    func testRejectsHexadecimalFloat() throws {
+        for raw in ["0x1p3", "0X10"] {
+            XCTAssertThrowsError(try PHPUnserializerLogic.convert("d:\(raw);")) { error in
+                XCTAssertEqual(error as? PHPUnserializerLogic.ParseError, .syntaxError("无效的浮点数 '\(raw)'", offset: 0))
+            }
+        }
+    }
+
+    /// PHP 按字节比较键，é 的两种 Unicode 写法是两个键。
+    func testKeysCompareByBytes() throws {
+        let output = try PHPUnserializerLogic.convert(
+            "a:2:{s:2:\"\u{e9}\";i:1;s:3:\"e\u{301}\";i:2;}", options: .init(prettyPrinted: false)
+        )
+        XCTAssertEqual(Array(output.utf8), Array("{\"\u{e9}\":1,\"e\u{301}\":2}".utf8))
+    }
+
+    func testDeepNestingOnSmallStack() throws {
+        let nested = { (depth: Int) in
+            String(repeating: "a:1:{i:0;", count: depth) + "N;" + String(repeating: "}", count: depth)
+        }
+        let output = try onSmallStack {
+            try PHPUnserializerLogic.convert(nested(2000), options: .init(prettyPrinted: false))
+        }
+        XCTAssertEqual(output, String(repeating: "[", count: 2000) + "null" + String(repeating: "]", count: 2000))
+        for depth in [2001, 50_000] {
+            XCTAssertThrowsError(try onSmallStack { try PHPUnserializerLogic.convert(nested(depth)) }) { error in
+                XCTAssertEqual(
+                    error as? PHPUnserializerLogic.ParseError, .syntaxError("嵌套超过 2000 层", offset: 18_000)
+                )
+            }
+        }
+    }
+
+    func testManyKeysScale() throws {
+        let count = 60_000
+        let members = (0..<count).map { index -> String in
+            let key = "key\(index)"
+            return "s:\(key.utf8.count):\"\(key)\";i:\(index);"
+        }
+        try assertScales {
+            let output = try PHPUnserializerLogic.convert(
+                "a:\(count):{\(members.joined())}", options: .init(prettyPrinted: false)
+            )
+            XCTAssertTrue(output.hasSuffix(#""key59999":59999}"#))
+        }
+    }
 }
