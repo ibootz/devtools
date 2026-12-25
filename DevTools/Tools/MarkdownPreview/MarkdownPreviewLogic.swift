@@ -41,6 +41,7 @@ enum MarkdownPreviewLogic {
 
     /// 完整 HTML 文档使用的基础样式。
     static let baseCSS = """
+    :root { color-scheme: light dark; }
     body { font-family: -apple-system, BlinkMacSystemFont, "Helvetica Neue", "PingFang SC", sans-serif; line-height: 1.6; margin: 24px; color: #1d1d1f; background: #ffffff; }
     h1, h2, h3, h4, h5, h6 { line-height: 1.25; margin: 1.2em 0 0.5em; }
     h1 { font-size: 2em; border-bottom: 1px solid #e5e5e5; padding-bottom: 0.3em; }
@@ -56,6 +57,13 @@ enum MarkdownPreviewLogic {
     li { margin: 0.2em 0; }
     hr { border: none; border-top: 1px solid #e5e5e5; margin: 1.5em 0; }
     img { max-width: 100%; }
+    @media (prefers-color-scheme: dark) {
+      body { color: #e6e6e8; background: #262626; }
+      a { color: #6cb0ff; }
+      code, pre, th { background: #333336; }
+      h1, h2, hr, table, th, td, blockquote { border-color: #48484c; }
+      blockquote { color: #a8a8ad; }
+    }
     """
 
     // MARK: - Block 解析
