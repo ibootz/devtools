@@ -14,37 +14,24 @@ enum QuickTypeTool {
 }
 
 struct QuickTypeView: View {
-    @State private var input = ""
     @State private var language: QuickTypeLanguage = .typescript
     @State private var rootName = "Root"
 
-    private var conversion: (output: String, error: String?) {
-        guard !input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            return ("", nil)
-        }
-        do {
-            let output = try QuickTypeLogic.convert(
+    var body: some View {
+        TextConversionView(
+            inputTitle: "Input JSON",
+            inputPlaceholder: "{\n  \"id\": 1,\n  \"name\": \"Alice\",\n  \"tags\": [\"swift\", \"macOS\"]\n}",
+            inputMinHeight: 180,
+            outputTitle: "Output",
+            outputPlaceholder: "类型定义输出",
+            outputMinHeight: 240
+        ) { input in
+            try QuickTypeLogic.convert(
                 input,
                 options: QuickTypeOptions(rootName: rootName, language: language)
             )
-            return (output, nil)
-        } catch {
-            return ("", error.localizedDescription)
-        }
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            ToolSectionTitle("Input JSON")
-            MonospaceTextEditor(
-                placeholder: "{\n  \"id\": 1,\n  \"name\": \"Alice\",\n  \"tags\": [\"swift\", \"macOS\"]\n}",
-                text: $input,
-                minHeight: 180
-            )
-
+        } options: {
             HStack(spacing: 8) {
-                PasteButton(text: $input)
-                Button("Clear") { input = "" }
                 Spacer()
                 Text("根类型名")
                     .foregroundStyle(.secondary)
@@ -58,17 +45,6 @@ struct QuickTypeView: View {
                 }
                 .frame(maxWidth: 200)
             }
-
-            if let error = conversion.error {
-                ErrorBanner(message: error)
-            }
-
-            HStack {
-                ToolSectionTitle("Output")
-                Spacer()
-                CopyButton(text: conversion.output)
-            }
-            OutputBox(text: conversion.output, minHeight: 240, placeholder: "类型定义输出")
         }
     }
 }

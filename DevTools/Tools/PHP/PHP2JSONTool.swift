@@ -14,41 +14,21 @@ enum PHP2JSONTool {
 }
 
 struct PHP2JSONView: View {
-    @State private var input = ""
     @State private var prettyPrinted = true
 
-    private var conversion: (output: String, error: String?) {
-        guard !input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            return ("", nil)
-        }
-        do {
-            let text = try PHP2JSONLogic.convert(
+    var body: some View {
+        TextConversionView(
+            inputTitle: "PHP 输入",
+            inputPlaceholder: "粘贴 PHP 数组/对象字面量，例如 ['name' => 'Alice', 'age' => 30] 或 array(...)",
+            outputTitle: "JSON 输出",
+            outputPlaceholder: "转换结果",
+            copyTitle: "Copy JSON"
+        ) { input in
+            try PHP2JSONLogic.convert(
                 input,
                 options: PHP2JSONLogic.Options(prettyPrinted: prettyPrinted)
             )
-            return (text, nil)
-        } catch {
-            return ("", error.localizedDescription)
-        }
-    }
-
-    var body: some View {
-        let result = conversion
-        VStack(alignment: .leading, spacing: 12) {
-            ToolSectionTitle("PHP 输入")
-            MonospaceTextEditor(
-                placeholder: "粘贴 PHP 数组/对象字面量，例如 ['name' => 'Alice', 'age' => 30] 或 array(...)",
-                text: $input,
-                minHeight: 160
-            )
-
-            HStack(spacing: 8) {
-                PasteButton(text: $input)
-                Button("Clear") { input = "" }
-                Spacer()
-                CopyButton(text: result.output, title: "Copy JSON")
-            }
-
+        } options: {
             HStack(spacing: 16) {
                 Toggle("美化输出", isOn: $prettyPrinted)
                     .toggleStyle(.checkbox)
@@ -58,13 +38,6 @@ struct PHP2JSONView: View {
             Text("支持 [] 与 array()、单/双引号字符串、true/false/null、数字、尾随逗号、注释，以及可选的 <?php 与 ?> 包裹。")
                 .font(.caption)
                 .foregroundStyle(.secondary)
-
-            if let error = result.error {
-                ErrorBanner(message: error)
-            }
-
-            ToolSectionTitle("JSON 输出")
-            OutputBox(text: result.output, minHeight: 160, placeholder: "转换结果")
         }
     }
 }

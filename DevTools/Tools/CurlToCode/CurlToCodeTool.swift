@@ -14,33 +14,20 @@ enum CurlToCodeTool {
 }
 
 struct CurlToCodeView: View {
-    @State private var input = ""
     @State private var language: CurlTargetLanguage = .swift
 
-    private var conversion: (output: String, error: String?) {
-        guard !input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            return ("", nil)
-        }
-        do {
-            let output = try CurlToCodeLogic.convert(input, to: language)
-            return (output, nil)
-        } catch {
-            return ("", error.localizedDescription)
-        }
-    }
-
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            ToolSectionTitle("Input cURL")
-            MonospaceTextEditor(
-                placeholder: "curl -X POST 'https://api.example.com/items' -H 'Content-Type: application/json' -d '{\"name\":\"demo\"}'",
-                text: $input,
-                minHeight: 180
-            )
-
+        TextConversionView(
+            inputTitle: "Input cURL",
+            inputPlaceholder: "curl -X POST 'https://api.example.com/items' -H 'Content-Type: application/json' -d '{\"name\":\"demo\"}'",
+            inputMinHeight: 180,
+            outputTitle: "Output",
+            outputPlaceholder: "代码输出",
+            outputMinHeight: 240
+        ) { input in
+            try CurlToCodeLogic.convert(input, to: language)
+        } options: {
             HStack(spacing: 8) {
-                PasteButton(text: $input)
-                Button("Clear") { input = "" }
                 Spacer()
                 Picker("目标语言", selection: $language) {
                     ForEach(CurlTargetLanguage.allCases) { item in
@@ -49,17 +36,6 @@ struct CurlToCodeView: View {
                 }
                 .frame(maxWidth: 220)
             }
-
-            if let error = conversion.error {
-                ErrorBanner(message: error)
-            }
-
-            HStack {
-                ToolSectionTitle("Output")
-                Spacer()
-                CopyButton(text: conversion.output)
-            }
-            OutputBox(text: conversion.output, minHeight: 240, placeholder: "代码输出")
         }
     }
 }
