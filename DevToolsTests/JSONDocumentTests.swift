@@ -196,4 +196,23 @@ final class JSONDocumentTests: XCTestCase {
             #""\"\\/\b\f\n\r\t\u0001\u001f~\u007f\u00e9\u4e2d\ud83d\ude00""#
         )
     }
+
+    // MARK: - 嵌套上限与键的比较
+
+    func testNestingBeyondLimitIsRejected() throws {
+        let limit = JSONDocument.maxDepth
+        XCTAssertNoThrow(try parse(String(repeating: "[", count: limit) + String(repeating: "]", count: limit)))
+        assertError(String(repeating: "[", count: limit + 1), "嵌套超过 2000 层", at: 1, limit + 1)
+        assertError(String(repeating: "{\"a\":", count: 100_000), "嵌套超过 2000 层", at: 1, limit * 5 + 1)
+        // 并列的容器不累计层数
+        XCTAssertNoThrow(try parse("[" + String(repeating: "[],{},", count: limit) + "0]"))
+    }
+
+    func testLastWinsComparesKeysByScalars() throws {
+        let text = "{\"\u{E9}\":1,\"e\u{0301}\":2,\"\u{E9}\":3}"
+        XCTAssertEqual(
+            Array(JSONDocument.serialize(try parse(text, .lastWins), indent: nil).unicodeScalars),
+            Array("{\"\u{E9}\":3,\"e\u{0301}\":2}".unicodeScalars)
+        )
+    }
 }

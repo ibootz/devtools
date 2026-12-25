@@ -9,7 +9,7 @@ import Foundation
 /// - 注释（`#` 前必须有空白或位于行首）；
 /// - 块标量 `|`（字面）与 `>`（折叠），支持 `-` / `+` 与显式缩进指示符；
 /// - `null` / `~`、`true` / `false`、整数、浮点数、十六进制与八进制数字。
-/// 不支持锚点/别名、标签、多文档与多行纯量；遇到超出子集的输入会返回带行列号的错误。
+/// 不支持锚点/别名、标签、指令、`?` 显式键、多文档与多行纯量，嵌套上限见 `JSONDocument.maxDepth`；遇到超出子集的输入会返回带行列号的错误。
 enum YAMLToJSONLogic {
 
     struct ParseError: LocalizedError, Equatable {
@@ -24,12 +24,14 @@ enum YAMLToJSONLogic {
 
     /// 解析 YAML 子集为 JSON 值模型；失败时抛出带行号/列号的 `ParseError`。
     static func parseYAML(_ input: String) throws -> JSONValue {
-        var parser = Parser(input)
-        return try parser.parseDocument()
+        try DeepStack.run {
+            var parser = Parser(input)
+            return try parser.parseDocument()
+        }
     }
 
     /// 将 YAML 字符串转换为带缩进的 JSON 字符串。
     static func convert(_ yaml: String, indentation: JSONFormatterLogic.IndentStyle = .twoSpaces) throws -> String {
-        JSONDocument.serialize(try parseYAML(yaml), indent: indentation.unit)
+        try DeepStack.run { JSONDocument.serialize(try parseYAML(yaml), indent: indentation.unit) }
     }
 }

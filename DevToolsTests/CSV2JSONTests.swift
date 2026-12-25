@@ -135,4 +135,45 @@ final class CSV2JSONTests: XCTestCase {
             XCTAssertEqual(error as? CSV2JSONError, .invalidDelimiter("\r"))
         }
     }
+
+    func testTypeInferenceRejectsDigitsWithCombiningMarks() throws {
+        for cell in ["1\u{FE0F}\u{20E3}", "5\u{0301}", "1.5\u{20E3}"] {
+            XCTAssertFalse(CSV2JSONLogic.isJSONNumber(cell))
+            XCTAssertEqual(CSV2JSONLogic.cellValue(cell, inferTypes: true), .string(cell))
+        }
+    }
+
+    func testErrorOffsetsCountCharacters() {
+        // CRLF 算一个字符，BOM 也占一个
+        for (csv, offset) in [("a,b\r\n\"oops", 4), ("\u{FEFF}a,b\n\"oops", 5), ("e\u{0301},b\n\"oops", 4)] {
+            XCTAssertThrowsError(try CSV2JSONLogic.convert(csv)) { error in
+                XCTAssertEqual(error as? CSV2JSONError, .unterminatedQuotedField(offset: offset))
+            }
+        }
+        XCTAssertThrowsError(try CSV2JSONLogic.convert("a\r\n\"x\"y")) { error in
+            XCTAssertEqual(error as? CSV2JSONError, .unexpectedCharacterAfterQuote(offset: 5))
+        }
+    }
+
+    func testCanonicallyEquivalentHeadersAreNotDuplicates() {
+        let headers = CSV2JSONLogic.uniqueHeaders(["\u{E9}", "e\u{0301}", "\u{E9}"])
+        XCTAssertEqual(headers.map { Array($0.unicodeScalars) }, ["\u{E9}", "e\u{0301}", "\u{E9}_2"].map { Array($0.unicodeScalars) })
+    }
+
+    func testManyDuplicateHeadersStayLinear() {
+        // 平方级实现处理这个数量需要数分钟
+        let headers = CSV2JSONLogic.uniqueHeaders(Array(repeating: "a", count: 100_000))
+        XCTAssertEqual(headers.last, "a_100000")
+    }
+
+    func testDelimiterMustBeSingleScalar() {
+        for delimiter in ["\r\n", "e\u{0301}"] {
+            XCTAssertThrowsError(try CSV2JSONLogic.validatedDelimiter(delimiter)) { error in
+                XCTAssertEqual(error as? CSV2JSONError, .invalidDelimiter(delimiter))
+            }
+            XCTAssertThrowsError(try CSV2JSONLogic.parse("a", delimiter: Character(delimiter))) { error in
+                XCTAssertEqual(error as? CSV2JSONError, .invalidDelimiter(delimiter))
+            }
+        }
+    }
 }

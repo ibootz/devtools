@@ -3,282 +3,181 @@ import Foundation
 /// YAML/JSON 转换工具共享的标量解析工具（引号、数字规范化、纯量类型推断）。
 enum YAMLJSONSupport {
 
-    static func isDigit(_ ch: Character) -> Bool {
-        ch >= "0" && ch <= "9"
+    static func isBlank(_ scalar: Unicode.Scalar) -> Bool {
+        scalar == " " || scalar == "\t"
     }
 
-    static func hexValue(_ ch: Character) -> UInt32? {
-        guard ch.unicodeScalars.count == 1, let scalar = ch.unicodeScalars.first else { return nil }
-        switch scalar.value {
-        case 0x30...0x39: return scalar.value - 0x30
-        case 0x41...0x46: return scalar.value - 0x41 + 10
-        case 0x61...0x66: return scalar.value - 0x61 + 10
+    static func isDigit(_ scalar: Unicode.Scalar) -> Bool {
+        scalar >= "0" && scalar <= "9"
+    }
+
+    static func hexValue(_ scalar: Unicode.Scalar) -> UInt32? {
+        switch scalar {
+        case "0"..."9": return scalar.value - 0x30
+        case "A"..."F": return scalar.value - 0x41 + 10
+        case "a"..."f": return scalar.value - 0x61 + 10
         default: return nil
         }
     }
 
-    /// 解析 `digits` 位十六进制转义；高代理后紧跟低代理的 `\u` 转义时合并成一个码点。
-    static func parseHexScalar(
-        _ chars: [Character],
-        at start: Int,
-        digits: Int,
-        line: Int,
-        column: Int
-    ) throws -> (scalar: Unicode.Scalar, next: Int) {
-        var (value, next) = try parseHex(chars, at: start, digits: digits, line: line, column: column)
-        if digits == 4, (0xD800...0xDBFF).contains(value),
-           next + 1 < chars.count, chars[next] == "\\", chars[next + 1] == "u" {
-            let low = try parseHex(chars, at: next + 2, digits: 4, line: line, column: column)
-            if (0xDC00...0xDFFF).contains(low.value) {
-                value = 0x10000 + ((value - 0xD800) << 10) + (low.value - 0xDC00)
-                next = low.next
-            }
-        }
-        guard let scalar = Unicode.Scalar(value) else {
-            throw YAMLToJSONLogic.ParseError(message: "无效的 Unicode 码点", line: line, column: max(1, column))
-        }
-        return (scalar, next)
+    static func text(_ scalars: ArraySlice<Unicode.Scalar>) -> String {
+        var view = String.UnicodeScalarView()
+        view.append(contentsOf: scalars)
+        return String(view)
     }
 
-    private static func parseHex(
-        _ chars: [Character],
-        at start: Int,
-        digits: Int,
-        line: Int,
-        column: Int
-    ) throws -> (value: UInt32, next: Int) {
-        var value: UInt32 = 0
-        var i = start
-        for _ in 0..<digits {
-            guard i < chars.count, let digit = hexValue(chars[i]) else {
-                throw YAMLToJSONLogic.ParseError(message: "无效的十六进制转义", line: line, column: max(1, column))
-            }
-            value = value * 16 + digit
-            i += 1
-        }
-        return (value, i)
-    }
+    // MARK: - 引号字符串
 
-    /// 解析从 `start` 开始的单引号或双引号字符串，返回解码后的值与结束位置（闭合引号之后）。
+    /// 解析从 `start` 处引号开始、在本行内闭合的字符串，返回解码后的值与闭合引号之后的下标。
     static func parseQuoted(
-        _ chars: [Character],
+        _ scalars: [Unicode.Scalar],
         start: Int,
-        line: Int,
-        columnBase: Int
+        line: YAMLToJSONLogic.SourceLine
     ) throws -> (value: String, end: Int) {
-        guard start < chars.count else {
-            throw YAMLToJSONLogic.ParseError(message: "字符串未闭合", line: line, column: max(1, columnBase + start))
-        }
-        let quote = chars[start]
-        guard quote == "'" || quote == "\"" else {
-            throw YAMLToJSONLogic.ParseError(message: "期望引号字符串", line: line, column: max(1, columnBase + start))
-        }
-        var i = start + 1
-        if quote == "'" {
-            var result = ""
-            while i < chars.count {
-                let ch = chars[i]
-                if ch == "'" {
-                    if i + 1 < chars.count && chars[i + 1] == "'" {
-                        result.append("'")
-                        i += 2
-                        continue
-                    }
-                    return (result, i + 1)
-                }
-                result.append(ch)
-                i += 1
+        let isDouble = scalars[start] == "\""
+        var result = String.UnicodeScalarView()
+        var position = start + 1
+        while position < line.end {
+            let scalar = scalars[position]
+            position += 1
+            if isDouble, scalar == "\\" {
+                guard position < line.end else { break }
+                result.append(try parseEscape(scalars, at: &position, line: line))
+            } else if scalar != scalars[start] {
+                result.append(scalar)
+            } else if !isDouble, position < line.end, scalars[position] == "'" {
+                result.append("'")
+                position += 1
+            } else {
+                return (String(result), position)
             }
-            throw YAMLToJSONLogic.ParseError(message: "单引号字符串未闭合", line: line, column: max(1, columnBase + start))
         }
-        var result = ""
-        while i < chars.count {
-            let ch = chars[i]
-            if ch == "\"" {
-                return (result, i + 1)
-            }
-            if ch == "\\" {
-                i += 1
-                guard i < chars.count else {
-                    throw YAMLToJSONLogic.ParseError(message: "双引号字符串未闭合", line: line, column: max(1, columnBase + start))
-                }
-                let esc = chars[i]
-                switch esc {
-                case "\"":
-                    result.append("\"")
-                    i += 1
-                case "\\":
-                    result.append("\\")
-                    i += 1
-                case "/":
-                    result.append("/")
-                    i += 1
-                case "0":
-                    result.append("\0")
-                    i += 1
-                case "a":
-                    result.append("\u{07}")
-                    i += 1
-                case "b":
-                    result.append("\u{08}")
-                    i += 1
-                case "t", "\t":
-                    result.append("\t")
-                    i += 1
-                case "n":
-                    result.append("\n")
-                    i += 1
-                case "v":
-                    result.append("\u{0B}")
-                    i += 1
-                case "f":
-                    result.append("\u{0C}")
-                    i += 1
-                case "r":
-                    result.append("\r")
-                    i += 1
-                case "e":
-                    result.append("\u{1B}")
-                    i += 1
-                case " ":
-                    result.append(" ")
-                    i += 1
-                case "N":
-                    result.append("\u{85}")
-                    i += 1
-                case "_":
-                    result.append("\u{A0}")
-                    i += 1
-                case "L":
-                    result.append("\u{2028}")
-                    i += 1
-                case "P":
-                    result.append("\u{2029}")
-                    i += 1
-                case "x":
-                    let parsed = try parseHexScalar(chars, at: i + 1, digits: 2, line: line, column: columnBase + i)
-                    result.unicodeScalars.append(parsed.scalar)
-                    i = parsed.next
-                case "u":
-                    let parsed = try parseHexScalar(chars, at: i + 1, digits: 4, line: line, column: columnBase + i)
-                    result.unicodeScalars.append(parsed.scalar)
-                    i = parsed.next
-                case "U":
-                    let parsed = try parseHexScalar(chars, at: i + 1, digits: 8, line: line, column: columnBase + i)
-                    result.unicodeScalars.append(parsed.scalar)
-                    i = parsed.next
-                default:
-                    throw YAMLToJSONLogic.ParseError(message: "无效的转义序列 \\\(esc)", line: line, column: max(1, columnBase + i))
-                }
-                continue
-            }
-            result.append(ch)
-            i += 1
-        }
-        throw YAMLToJSONLogic.ParseError(message: "双引号字符串未闭合", line: line, column: max(1, columnBase + start))
+        throw error("\(isDouble ? "双" : "单")引号字符串未闭合", line, at: start)
     }
+
+    private static func error(
+        _ message: String,
+        _ line: YAMLToJSONLogic.SourceLine,
+        at position: Int
+    ) -> YAMLToJSONLogic.ParseError {
+        YAMLToJSONLogic.ParseError(message: message, line: line.number, column: position - line.start + 1)
+    }
+
+    /// 解析反斜杠之后的部分；错误位置指向转义字母。
+    private static func parseEscape(
+        _ scalars: [Unicode.Scalar],
+        at position: inout Int,
+        line: YAMLToJSONLogic.SourceLine
+    ) throws -> Unicode.Scalar {
+        let letter = position
+        position += 1
+        switch scalars[letter] {
+        case "\"", "\\", "/", " ", "\t": return scalars[letter]
+        case "0": return "\0"
+        case "a": return "\u{07}"
+        case "b": return "\u{08}"
+        case "t": return "\t"
+        case "n": return "\n"
+        case "v": return "\u{0B}"
+        case "f": return "\u{0C}"
+        case "r": return "\r"
+        case "e": return "\u{1B}"
+        case "N": return "\u{85}"
+        case "_": return "\u{A0}"
+        case "L": return "\u{2028}"
+        case "P": return "\u{2029}"
+        case "x", "u", "U": break
+        default: throw error("无效的转义序列 \\\(scalars[letter])", line, at: letter)
+        }
+
+        func parseHex(digits: Int) throws -> UInt32 {
+            var value: UInt32 = 0
+            for _ in 0..<digits {
+                guard position < line.end, let digit = hexValue(scalars[position]) else {
+                    throw error("无效的十六进制转义", line, at: letter)
+                }
+                value = value * 16 + digit
+                position += 1
+            }
+            return value
+        }
+
+        var value = try parseHex(digits: scalars[letter] == "x" ? 2 : scalars[letter] == "u" ? 4 : 8)
+        // 高代理后紧跟低代理的 `\u` 转义时合并成一个码点
+        if scalars[letter] == "u", (0xD800...0xDBFF).contains(value),
+           position + 1 < line.end, scalars[position] == "\\", scalars[position + 1] == "u" {
+            position += 2
+            let low = try parseHex(digits: 4)
+            if (0xDC00...0xDFFF).contains(low) {
+                value = 0x10000 + ((value - 0xD800) << 10) + (low - 0xDC00)
+            }
+        }
+        guard let scalar = Unicode.Scalar(value) else { throw error("无效的 Unicode 码点", line, at: letter) }
+        return scalar
+    }
+
+    // MARK: - 纯量
 
     /// 把 YAML 纯量文本按核心模式推断为 null / bool / number / string。
     static func scalarFromPlain(_ text: String) -> JSONValue {
-        let trimmed = text.trimmingCharacters(in: CharacterSet(charactersIn: " \t"))
-        if trimmed.isEmpty { return .null }
-        let lower = trimmed.lowercased()
-        if trimmed == "~" || lower == "null" { return .null }
-        if lower == "true" { return .bool(true) }
-        if lower == "false" { return .bool(false) }
-        if let number = normalizeNumber(trimmed) {
-            return .number(number)
+        switch text {
+        case "", "~", "null", "Null", "NULL": return .null
+        case "true", "True", "TRUE": return .bool(true)
+        case "false", "False", "FALSE": return .bool(false)
+        default: return normalizeNumber(text).map(JSONValue.number) ?? .string(text)
         }
-        return .string(trimmed)
     }
 
     /// 把 YAML 数字写法规范化为合法的 JSON 数字字面量；不是数字则返回 nil。
+    /// 数字之间允许 `_` 分隔；超出 UInt64 的十六进制与八进制不转换。
     static func normalizeNumber(_ text: String) -> String? {
-        let chars = Array(text)
-        guard !chars.isEmpty else { return nil }
-        var i = 0
-        var negative = false
-        if chars[i] == "+" {
-            i += 1
-        } else if chars[i] == "-" {
-            negative = true
-            i += 1
-        }
-        guard i < chars.count else { return nil }
-        let bodyChars = Array(chars[i...])
-        let body = String(bodyChars)
-        let lowerBody = body.lowercased()
-        if lowerBody == ".inf" || lowerBody == ".nan" {
-            return nil
-        }
-        if lowerBody.hasPrefix("0x") {
-            let digits = String(bodyChars.dropFirst(2)).replacingOccurrences(of: "_", with: "")
-            guard !digits.isEmpty, digits.allSatisfy({ hexValue($0) != nil }) else { return nil }
-            guard let value = UInt64(digits, radix: 16) else { return nil }
-            return negative ? "-\(value)" : "\(value)"
-        }
-        if lowerBody.hasPrefix("0o") {
-            let digits = String(bodyChars.dropFirst(2)).replacingOccurrences(of: "_", with: "")
-            guard !digits.isEmpty, digits.allSatisfy({ $0 >= "0" && $0 <= "7" }) else { return nil }
-            guard let value = UInt64(digits, radix: 8) else { return nil }
-            return negative ? "-\(value)" : "\(value)"
-        }
-        let cleaned = body.replacingOccurrences(of: "_", with: "")
-        let cc = Array(cleaned)
-        guard !cc.isEmpty else { return nil }
-        var idx = 0
-        while idx < cc.count && isDigit(cc[idx]) { idx += 1 }
-        let intDigitCount = idx
-        var hasDot = false
-        var hasExp = false
-        if idx < cc.count && cc[idx] == "." {
-            hasDot = true
-            idx += 1
-            while idx < cc.count && isDigit(cc[idx]) { idx += 1 }
-        }
-        if idx < cc.count && (cc[idx] == "e" || cc[idx] == "E") {
-            hasExp = true
-            idx += 1
-            if idx < cc.count && (cc[idx] == "+" || cc[idx] == "-") { idx += 1 }
-            let expStart = idx
-            while idx < cc.count && isDigit(cc[idx]) { idx += 1 }
-            if idx == expStart { return nil }
-        }
-        guard idx == cc.count else { return nil }
-        if intDigitCount == 0 && !hasDot { return nil }
-        let totalDigits = cc.reduce(0) { $0 + (isDigit($1) ? 1 : 0) }
-        guard totalDigits > 0 else { return nil }
+        var body = Array(text.unicodeScalars)[...]
+        guard let first = body.first else { return nil }
+        let sign = first == "-" ? "-" : ""
+        if first == "-" || first == "+" { body.removeFirst() }
 
-        if !hasDot && !hasExp {
-            let stripped = String(cleaned.drop(while: { $0 == "0" }))
-            let normalized = stripped.isEmpty ? "0" : stripped
-            return negative ? "-" + normalized : normalized
+        if body.starts(with: ["0", "x"]) || body.starts(with: ["0", "o"]) {
+            let radix = body[body.startIndex + 1] == "x" ? 16 : 8
+            let digits = body.dropFirst(2).filter { $0 != "_" }
+            guard digits.allSatisfy({ hexValue($0) != nil }),
+                  let value = UInt64(self.text(digits[...]), radix: radix) else { return nil }
+            return sign + String(value)
         }
 
-        var mantissaPart = cleaned
-        var exponentPart = ""
-        if let expRange = cleaned.range(of: "e", options: .caseInsensitive) {
-            mantissaPart = String(cleaned[..<expRange.lowerBound])
-            var rawExp = String(cleaned[expRange.lowerBound...])
-            rawExp.removeFirst()
-            if rawExp.hasPrefix("+") { rawExp.removeFirst() }
-            exponentPart = "e" + rawExp
+        /// 取走开头的数字；`_` 只能出现在首个数字之后。
+        func takeDigits() -> [Unicode.Scalar] {
+            guard let first = body.first, isDigit(first) else { return [] }
+            let run = body.prefix { isDigit($0) || $0 == "_" }
+            body = body.dropFirst(run.count)
+            return run.filter { $0 != "_" }
         }
-        var intPart = mantissaPart
-        var fracPart: String? = nil
-        if let dotIndex = mantissaPart.firstIndex(of: ".") {
-            intPart = String(mantissaPart[..<dotIndex])
-            fracPart = String(mantissaPart[mantissaPart.index(after: dotIndex)...])
+
+        let integer = takeDigits()
+        var fraction: [Unicode.Scalar]?
+        if body.first == "." {
+            body.removeFirst()
+            fraction = takeDigits()
         }
-        if intPart.isEmpty { intPart = "0" }
-        let strippedInt = String(intPart.drop(while: { $0 == "0" }))
-        intPart = strippedInt.isEmpty ? "0" : strippedInt
-        var result = intPart
-        if let fracPart {
-            result += "." + (fracPart.isEmpty ? "0" : fracPart)
+        guard !integer.isEmpty || !(fraction ?? []).isEmpty else { return nil }
+        var exponent: [Unicode.Scalar] = []
+        if body.first == "e" || body.first == "E" {
+            body.removeFirst()
+            if let expSign = body.first, expSign == "+" || expSign == "-" {
+                body.removeFirst()
+                if expSign == "-" { exponent = ["-"] }
+            }
+            let digits = body
+            body = body.drop(while: isDigit)
+            guard digits.startIndex < body.startIndex else { return nil }
+            exponent += digits[..<body.startIndex]
         }
-        result += exponentPart
-        if negative { result = "-" + result }
+        guard body.isEmpty else { return nil }
+
+        var result = sign
+        let significant = integer.drop { $0 == "0" }
+        result += significant.isEmpty ? "0" : self.text(significant)
+        if let fraction { result += "." + (fraction.isEmpty ? "0" : self.text(fraction[...])) }
+        if !exponent.isEmpty { result += "e" + self.text(exponent[...]) }
         return result
     }
 }

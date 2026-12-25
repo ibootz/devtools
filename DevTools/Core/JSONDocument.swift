@@ -26,8 +26,29 @@ struct JSONParseError: LocalizedError, Equatable {
     }
 }
 
+/// 按 Unicode 标量逐个比较的键：String 的 == 按规范等价比较，会把两种写法的 é 当成同一个键。
+struct ExactKey: Hashable {
+    let text: String
+
+    init(_ text: String) {
+        self.text = text
+    }
+
+    static func == (lhs: ExactKey, rhs: ExactKey) -> Bool {
+        lhs.text.utf8.elementsEqual(rhs.text.utf8)
+    }
+
+    func hash(into hasher: inout Hasher) {
+        var text = text
+        text.withUTF8 { hasher.combine(bytes: UnsafeRawBufferPointer($0)) }
+    }
+}
+
 /// 全部工具共用的 JSON 解析与序列化入口。
 enum JSONDocument {
+
+    /// 允许的最大嵌套层数。值的释放会逐层递归，调用方持有深层值时须处在 `DeepStack` 内。
+    static let maxDepth = 2000
 
     enum DuplicateKeyPolicy {
         /// 按出现顺序保留全部成员。
@@ -38,8 +59,10 @@ enum JSONDocument {
 
     /// 严格按 RFC 8259 解析。
     static func parse(_ text: String, duplicateKeys: DuplicateKeyPolicy) throws -> JSONValue {
-        var parser = JSONDocumentParser(text, duplicateKeys: duplicateKeys)
-        return try parser.parseDocument()
+        try DeepStack.run {
+            var parser = JSONDocumentParser(text, duplicateKeys: duplicateKeys)
+            return try parser.parseDocument()
+        }
     }
 
     /// `indent` 为每级缩进文本，传 nil 输出无空白的紧凑格式。
@@ -49,9 +72,11 @@ enum JSONDocument {
         sortKeys: Bool = false,
         escapeNonASCII: Bool = false
     ) -> String {
-        var writer = JSONDocumentWriter(indent: indent, sortKeys: sortKeys, escapeNonASCII: escapeNonASCII)
-        writer.append(value, level: 0)
-        return writer.output
+        DeepStack.run {
+            var writer = JSONDocumentWriter(indent: indent, sortKeys: sortKeys, escapeNonASCII: escapeNonASCII)
+            writer.append(value, level: 0)
+            return writer.output
+        }
     }
 }
 
@@ -62,6 +87,7 @@ private struct JSONDocumentParser {
     private let scalars: [Unicode.Scalar]
     private let duplicateKeys: JSONDocument.DuplicateKeyPolicy
     private var index = 0
+    private var depth = 0
 
     init(_ text: String, duplicateKeys: JSONDocument.DuplicateKeyPolicy) {
         scalars = Array(text.unicodeScalars)
@@ -136,8 +162,15 @@ private struct JSONDocumentParser {
         }
     }
 
-    private mutating func parseObject() throws -> JSONValue {
+    private mutating func enterContainer() throws {
+        depth += 1
+        guard depth <= JSONDocument.maxDepth else { throw error("嵌套超过 \(JSONDocument.maxDepth) 层") }
         index += 1
+    }
+
+    private mutating func parseObject() throws -> JSONValue {
+        try enterContainer()
+        defer { depth -= 1 }
         if skipEmptyBody(closing: "}") { return .object([]) }
         var members = MemberList()
         repeat {
@@ -148,7 +181,8 @@ private struct JSONDocumentParser {
     }
 
     private mutating func parseArray() throws -> JSONValue {
-        index += 1
+        try enterContainer()
+        defer { depth -= 1 }
         if skipEmptyBody(closing: "]") { return .array([]) }
         var items: [JSONValue] = []
         repeat {
@@ -187,15 +221,16 @@ private struct JSONDocumentParser {
 
     private struct MemberList {
         private(set) var items: [JSONMember] = []
-        private var positions: [String: Int] = [:]
+        private var positions: [ExactKey: Int] = [:]
 
         mutating func append(_ member: JSONMember, duplicateKeys: JSONDocument.DuplicateKeyPolicy) {
             if duplicateKeys == .lastWins {
-                if let position = positions[member.key] {
+                let key = ExactKey(member.key)
+                if let position = positions[key] {
                     items[position].value = member.value
                     return
                 }
-                positions[member.key] = items.count
+                positions[key] = items.count
             }
             items.append(member)
         }

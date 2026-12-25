@@ -89,4 +89,41 @@ final class JSON2CSVTests: XCTestCase {
             XCTAssertEqual(error as? JSON2CSVError, .invalidDelimiter("\n"))
         }
     }
+
+    func testQuotesFieldsBySourceScalars() throws {
+        // CRLF 是单个 Character；引号、分隔符会与其后的组合字符并成一个 Character
+        XCTAssertEqual(try JSON2CSVLogic.convert(#"[{"a":"x\r\ny","b":1}]"#), "a,b\n\"x\r\ny\",1")
+        for (field, expected) in [
+            ("q\"\u{0301}", "\"q\"\"\u{0301}\""),
+            ("a,\u{0301}b", "\"a,\u{0301}b\""),
+            ("a\n\u{0301}", "\"a\n\u{0301}\""),
+        ] {
+            XCTAssertEqual(
+                Array(JSON2CSVLogic.escapeField(field, delimiter: ",").unicodeScalars),
+                Array(expected.unicodeScalars)
+            )
+        }
+    }
+
+    func testSingleEmptyFieldRowSurvivesRoundTrip() throws {
+        let csv = try JSON2CSVLogic.convert(#"[{"a":null},{"a":"x"},{"a":""}]"#)
+        XCTAssertEqual(csv, "a\n\"\"\nx\n\"\"")
+        XCTAssertEqual(
+            try CSV2JSONLogic.convert(csv, options: .init(prettyPrinted: false)),
+            #"[{"a":""},{"a":"x"},{"a":""}]"#
+        )
+    }
+
+    func testCanonicallyEquivalentKeysStaySeparateColumns() throws {
+        let csv = try JSON2CSVLogic.convert("[{\"\u{E9}\":1,\"e\u{0301}\":2}]")
+        XCTAssertEqual(Array(csv.unicodeScalars), Array("\u{E9},e\u{0301}\n1,2".unicodeScalars))
+    }
+
+    func testDelimiterMustBeSingleScalar() {
+        for delimiter in ["\r\n", "e\u{0301}", ""] {
+            XCTAssertThrowsError(try JSON2CSVLogic.validatedDelimiter(delimiter)) { error in
+                XCTAssertEqual(error as? JSON2CSVError, .invalidDelimiter(delimiter))
+            }
+        }
+    }
 }

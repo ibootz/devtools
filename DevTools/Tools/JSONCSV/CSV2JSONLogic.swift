@@ -77,11 +77,9 @@ enum CSV2JSONLogic {
     }
 
     static func validatedDelimiter(_ delimiter: String) throws -> Character {
-        let chars = Array(delimiter)
-        guard chars.count == 1, let character = chars.first else {
-            throw CSV2JSONError.invalidDelimiter(delimiter)
-        }
-        guard character != "\"", character != "\n", character != "\r" else {
+        // 限定为单个标量：CRLF 与带组合字符的字母也是单个 Character
+        guard delimiter.unicodeScalars.count == 1, let character = delimiter.first,
+              character != "\"", character != "\n", character != "\r" else {
             throw CSV2JSONError.invalidDelimiter(delimiter)
         }
         return character
@@ -90,14 +88,8 @@ enum CSV2JSONLogic {
     /// RFC 4180 解析：返回原始字段矩阵。空输入返回空数组。
     /// 内部按 Unicode 标量遍历（避免 Swift 把 CRLF 合并成一个 Character）。
     static func parse(_ csv: String, delimiter: Character = ",") throws -> [[String]] {
-        if delimiter == "\"" || delimiter == "\n" || delimiter == "\r" {
-            throw CSV2JSONError.invalidDelimiter(String(delimiter))
-        }
-        let delimiterScalar: Unicode.Scalar = delimiter.unicodeScalars.first ?? ","
-        var chars = Array(csv.unicodeScalars)
-        if chars.first == "\u{FEFF}" {
-            chars.removeFirst()
-        }
+        let delimiterScalar = try validatedDelimiter(String(delimiter)).unicodeScalars.first!
+        let chars = Array(csv.unicodeScalars)
 
         var rows: [[String]] = []
         var row: [String] = []
@@ -106,7 +98,14 @@ enum CSV2JSONLogic {
         var justClosedQuote = false
         var quoteStart = 0
         var rowHasAny = false
-        var index = 0
+        var index = chars.first == "\u{FEFF}" ? 1 : 0
+
+        /// 标量下标换算成错误里使用的 Character 偏移；只在出错时才计算。
+        func characterOffset(_ scalarIndex: Int) -> Int {
+            var prefix = String.UnicodeScalarView()
+            prefix.append(contentsOf: chars[..<scalarIndex])
+            return String(prefix).count
+        }
 
         func finishField() {
             row.append(field)
@@ -159,7 +158,7 @@ enum CSV2JSONLogic {
                     justClosedQuote = false
                     index += 1
                 } else {
-                    throw CSV2JSONError.unexpectedCharacterAfterQuote(offset: index)
+                    throw CSV2JSONError.unexpectedCharacterAfterQuote(offset: characterOffset(index))
                 }
                 continue
             }
@@ -193,7 +192,7 @@ enum CSV2JSONLogic {
         }
 
         if inQuotes {
-            throw CSV2JSONError.unterminatedQuotedField(offset: quoteStart)
+            throw CSV2JSONError.unterminatedQuotedField(offset: characterOffset(quoteStart))
         }
         if justClosedQuote || !field.isEmpty || !row.isEmpty || rowHasAny {
             finishRow()
@@ -202,17 +201,20 @@ enum CSV2JSONLogic {
     }
 
     static func uniqueHeaders(_ raw: [String]) -> [String] {
-        var used: Set<String> = []
+        var used: Set<ExactKey> = []
+        /// 每个名称下一个待试的后缀；`used` 只增不减，从上次停下处接着试结果不变。
+        var nextSuffix: [ExactKey: Int] = [:]
         var result: [String] = []
         for (index, name) in raw.enumerated() {
             let base = name.isEmpty ? "column_\(index + 1)" : name
             var candidate = base
-            if used.contains(candidate) {
-                var suffix = 2
-                while used.contains("\(base)_\(suffix)") { suffix += 1 }
+            if used.contains(ExactKey(base)) {
+                var suffix = nextSuffix[ExactKey(base)] ?? 2
+                while used.contains(ExactKey("\(base)_\(suffix)")) { suffix += 1 }
                 candidate = "\(base)_\(suffix)"
+                nextSuffix[ExactKey(base)] = suffix + 1
             }
-            used.insert(candidate)
+            used.insert(ExactKey(candidate))
             result.append(candidate)
         }
         return result
@@ -232,7 +234,8 @@ enum CSV2JSONLogic {
 
     /// 严格的 JSON 数字语法：-?(0|[1-9]\d*)(\.\d+)?([eE][+-]?\d+)?（拒绝 007、+1、.5、1. 等）。
     static func isJSONNumber(_ text: String) -> Bool {
-        let chars = Array(text)
+        // 按标量比较：Character "1️⃣" 也落在 "0"..."9" 之间
+        let chars = Array(text.unicodeScalars)
         guard !chars.isEmpty else { return false }
         var index = 0
         if chars[index] == "-" { index += 1 }

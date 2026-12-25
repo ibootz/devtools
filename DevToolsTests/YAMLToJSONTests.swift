@@ -304,4 +304,122 @@ final class YAMLToJSONTests: XCTestCase {
         assertYAMLParseError("a: |foo\n  x\n")
         assertYAMLParseError("a: 1\n---\nb: 2\n", line: 2)
     }
+
+    // MARK: - 块标量细节（期望值取自 PyYAML）
+
+    private func assertScalar(_ yaml: String, _ expected: String, line: UInt = #line) {
+        XCTAssertEqual(try YAMLToJSONLogic.parseYAML(yaml), .object([.init(key: "a", value: .string(expected))]), line: line)
+    }
+
+    func testBlockScalarKeepsTabsAndExtraSpaces() {
+        assertScalar("a: |\n  all:\n  \tgo build\n", "all:\n\tgo build\n")
+        assertScalar("a: |\n  \tfoo\n", "\tfoo\n")
+        assertScalar("a: |\n  x\n     \n  y\n", "x\n   \ny\n")
+    }
+
+    func testFoldedScalarKeepsBreaksAroundIndentedLines() {
+        assertScalar("a: >\n  a\n\n    b\n  c\n", "a\n\n  b\nc\n")
+        assertScalar("a: >\n  a\n    b\n\n    c\n\n  d\n", "a\n  b\n\n  c\n\nd\n")
+    }
+
+    func testKeepChompingCountsOnlyRealBlankLines() throws {
+        assertScalar("a: |+\n  keep\n", "keep\n")
+        assertScalar("a: |+\n  keep\n\n", "keep\n\n")
+        assertScalar("a: |+\n\n", "\n")
+    }
+
+    func testBlockScalarHeaderOnNextLineAndExplicitIndent() {
+        assertScalar("a:\n  |\n  text\n", "text\n")
+        assertScalar("a: |2-\n      x\n     y\n", "    x\n   y")
+        assertScalar("a: |2-\n    \n", "  ")
+    }
+
+    // MARK: - 纯量
+
+    func testQuotesInsidePlainScalarsAreLiteral() throws {
+        XCTAssertEqual(
+            try YAMLToJSONLogic.parseYAML("a: he said \"hi # there\nb: don 't # c\nsay [x: y]"),
+            .object([
+                .init(key: "a", value: .string("he said \"hi")),
+                .init(key: "b", value: .string("don 't")),
+                .init(key: "say [x", value: .string("y]"))
+            ])
+        )
+    }
+
+    func testScalarTypesFollowCoreSchemaSpelling() throws {
+        for text in ["nUll", "tRUE", "_1", "0X1F", "1\u{20E3}", "5\u{0301}", "1e_5", "1__x"] {
+            XCTAssertEqual(try YAMLToJSONLogic.parseYAML(text), .string(text))
+        }
+        for (text, number) in [("1_", "1"), ("-0o17", "-15"), ("1.", "1.0"), ("+1.5E+3", "1.5e3"), ("00.10", "0.10")] {
+            XCTAssertEqual(try YAMLToJSONLogic.parseYAML(text), .number(number))
+        }
+    }
+
+    func testFlowPlainScalarsMayContainColons() throws {
+        XCTAssertEqual(
+            try YAMLToJSONLogic.convert("{http://x: 1, u: http://y:80/z, a:1, k}").filter { !$0.isWhitespace },
+            #"{"http://x":1,"u":"http://y:80/z","a:1":null,"k":null}"#
+        )
+    }
+
+    // MARK: - 组合字符与 BOM
+
+    func testCombiningMarksNextToSyntaxCharacters() throws {
+        let yaml = "\u{FEFF}\"\u{0301}k\": \"\u{0301}v\"\n's': ['\u{0301}', {\u{0301}: 1}]"
+        guard case .object(let members) = try YAMLToJSONLogic.parseYAML(yaml),
+              case .string(let value) = members[0].value else { return XCTFail("结构不符") }
+        XCTAssertEqual(Array(members[0].key.unicodeScalars), ["\u{0301}", "k"])
+        XCTAssertEqual(Array(value.unicodeScalars), ["\u{0301}", "v"])
+        XCTAssertEqual(members[1], .init(key: "s", value: .array([
+            .string("\u{0301}"), .object([.init(key: "\u{0301}", value: .number("1"))])
+        ])))
+    }
+
+    // MARK: - 超出子集与非法输入
+
+    func testUnsupportedSyntaxIsRejectedWithPosition() {
+        assertYAMLParseError("a: &x 1", line: 1, column: 4)
+        assertYAMLParseError("a: 1\nb: *x", line: 2, column: 4)
+        assertYAMLParseError("- !!str 1", line: 1, column: 3)
+        assertYAMLParseError("[1, *x]", line: 1, column: 5)
+        assertYAMLParseError("%YAML 1.2\n---\na: 1", line: 1, column: 1)
+        assertYAMLParseError("? a\n: b", line: 1, column: 1)
+        assertYAMLParseError("---\n---\na: 1", line: 2, column: 1)
+    }
+
+    func testInvalidPlainScalarsAreRejected() {
+        assertYAMLParseError("a: b: c", line: 1, column: 5)
+        assertYAMLParseError("a: @x", line: 1, column: 4)
+        assertYAMLParseError("a: `x`", line: 1, column: 4)
+        assertYAMLParseError("a: %x", line: 1, column: 4)
+        assertYAMLParseError("a: - b", line: 1, column: 4)
+    }
+
+    func testErrorColumnsPointAtTheProblem() {
+        for newline in ["\n", "\r\n", "\r"] {
+            assertYAMLParseError("x: 1\(newline)  \(newline)key: \"open", line: 3, column: 6)
+        }
+        assertYAMLParseError("key: \"a\\qb\"", line: 1, column: 9)
+        assertYAMLParseError("- k: [1, 2", line: 1, column: 11)
+        assertYAMLParseError("k: |x", line: 1, column: 4)
+    }
+
+    func testNestingBeyondLimitIsRejected() {
+        let limit = JSONDocument.maxDepth
+        assertYAMLParseError(String(repeating: "[", count: 100_000), line: 1, column: limit + 1)
+        assertYAMLParseError(String(repeating: "- ", count: 100_000) + "x", line: 1, column: limit * 2 + 1)
+    }
+
+    // MARK: - 性能
+
+    func testLongBlockScalarStaysLinear() throws {
+        // 平方级拼接处理这个行数需要一分钟以上
+        let body = String(repeating: "  some block text\n", count: 300_000)
+        for style in ["|", ">"] {
+            guard case .object(let members) = try YAMLToJSONLogic.parseYAML("a: \(style)\n\(body)"),
+                  case .string(let text) = members[0].value else { return XCTFail("结构不符") }
+            XCTAssertEqual(text.utf8.count, 300_000 * 16)
+        }
+    }
 }
