@@ -60,13 +60,12 @@ struct CronParserView: View {
     }
 
     private static func fields(of expression: CronExpression) -> [ResultItem] {
-        func numbers(_ values: Set<Int>) -> String { values.sorted().map(String.init).joined(separator: ", ") }
         var items = [
-            ResultItem("分", numbers(expression.minute)),
-            ResultItem("时", numbers(expression.hour)),
-            ResultItem("日", numbers(expression.dayOfMonth)),
-            ResultItem("月", expression.month.sorted().map { CronParserLogic.monthName(for: $0) }.joined(separator: "、")),
-            ResultItem("周", expression.dayOfWeek.sorted().map { CronParserLogic.weekdayName(for: $0) }.joined(separator: "、")),
+            ResultItem("分", CronParserLogic.describe(expression.minute, of: 0...59, all: "每分钟")),
+            ResultItem("时", CronParserLogic.describe(expression.hour, of: 0...23, all: "每小时")),
+            ResultItem("日", CronParserLogic.describe(expression.dayOfMonth, of: 1...31, all: "不限")),
+            ResultItem("月", CronParserLogic.describe(expression.month, of: 1...12, all: "每月", name: CronParserLogic.monthName)),
+            ResultItem("周", CronParserLogic.describe(expression.dayOfWeek, of: 0...6, all: "不限", name: CronParserLogic.weekdayName)),
             ResultItem("日与周", expression.dayRule),
         ]
         if expression.raw.hasPrefix("@") { items.insert(ResultItem("宏展开", expression.expanded), at: 0) }

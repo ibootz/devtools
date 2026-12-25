@@ -132,7 +132,7 @@ final class UnixTimeTests: XCTestCase {
         let date = Date(timeIntervalSince1970: 0)
         let shanghai = TimeZone(secondsFromGMT: 8 * 3600)!
         let text = UnixTimeParser.format(date: date, in: shanghai)
-        XCTAssertTrue(text.hasPrefix("1970-01-01 08:00:00 "), "实际输出：\(text)")
+        XCTAssertEqual(text, "1970-01-01 08:00:00 星期四")
     }
 
     func testOtherFormatStringsAreValidPatterns() {

@@ -265,6 +265,27 @@ enum CronParserLogic {
         try parse(expression).nextOccurrences(from: start, count: count, calendar: calendar)
     }
 
+    /// 字段取值的可读写法：取满时用 `all`，三个及以上连续的值写成区间。
+    static func describe(
+        _ values: Set<Int>,
+        of range: ClosedRange<Int>,
+        all: String,
+        name: (Int) -> String = { String($0) }
+    ) -> String {
+        guard values.count < range.count else { return all }
+        var runs: [ClosedRange<Int>] = []
+        for value in values.sorted() {
+            if let last = runs.last, last.upperBound + 1 == value {
+                runs[runs.count - 1] = last.lowerBound...value
+            } else {
+                runs.append(value...value)
+            }
+        }
+        return runs.flatMap { run in
+            run.count > 2 ? ["\(name(run.lowerBound))–\(name(run.upperBound))"] : run.map(name)
+        }.joined(separator: "、")
+    }
+
     /// 月份数字对应的中文名称（供界面展示）。
     static func monthName(for month: Int) -> String {
         (1...12).contains(month) ? "\(month) 月" : "\(month)"

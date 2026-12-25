@@ -381,6 +381,21 @@ final class CronParserTests: XCTestCase {
         }
     }
 
+    func testDescribeCollapsesRuns() throws {
+        let expression = try CronParserLogic.parse("0-10,30,31 */6 * 1,3-5 0,2-6")
+        XCTAssertEqual(CronParserLogic.describe(expression.minute, of: 0...59, all: "每分钟"), "0–10、30、31")
+        XCTAssertEqual(CronParserLogic.describe(expression.hour, of: 0...23, all: "每小时"), "0、6、12、18")
+        XCTAssertEqual(CronParserLogic.describe(expression.dayOfMonth, of: 1...31, all: "不限"), "不限")
+        XCTAssertEqual(
+            CronParserLogic.describe(expression.month, of: 1...12, all: "每月", name: CronParserLogic.monthName),
+            "1 月、3 月–5 月"
+        )
+        XCTAssertEqual(
+            CronParserLogic.describe(expression.dayOfWeek, of: 0...6, all: "不限", name: CronParserLogic.weekdayName),
+            "周日、周二–周六"
+        )
+    }
+
     func testNameHelpersAndToolMetadata() {
         XCTAssertEqual(CronParserLogic.monthName(for: 1), "1 月")
         XCTAssertEqual(CronParserLogic.monthName(for: 12), "12 月")

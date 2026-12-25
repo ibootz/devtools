@@ -65,7 +65,7 @@ class ToolRenderingTestCase: XCTestCase {
         "stringinspect": Sample(text: ["abc"], expected: "YWJj"),
         "textdiff": Sample(text: ["a\nb\n", "a\nc\n"], expected: "a\nb\nc\n"),
         "colortools": Sample(line: ["#ff0000"], expected: "rgb(255, 0, 0)"),
-        "cronparser": Sample(line: ["0 9 * * 1-5"], expected: "周一、周二、周三、周四、周五"),
+        "cronparser": Sample(line: ["0 9 * * 1-5"], expected: "周一–周五"),
         "markdownpreview": Sample(text: ["# Hi"], expected: "预览"),
         "htmlpreview": Sample(text: ["<h1>Hi</h1>"], expected: "预览"),
         "qrcode": Sample(text: ["https://example.com"], expected: "512 × 512"),

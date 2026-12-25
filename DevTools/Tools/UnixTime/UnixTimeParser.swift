@@ -253,7 +253,7 @@ enum UnixTimeParser {
 
     /// 时区列表每一行的格式
     static func format(date: Date, in timeZone: TimeZone) -> String {
-        formatter("yyyy-MM-dd HH:mm:ss EEEE", in: timeZone).string(from: date)
+        formatter("yyyy-MM-dd HH:mm:ss EEEE", in: timeZone, locale: "zh_CN").string(from: date)
     }
 
     /// 形如 `2024-02-29T12:00:00+08:00`，小数秒舍去。
@@ -272,9 +272,11 @@ enum UnixTimeParser {
         return size % 60 == 0 ? text : text + String(format: ":%02d", size % 60)
     }
 
-    private static func formatter(_ format: String, in timeZone: TimeZone) -> DateFormatter {
+    private static func formatter(
+        _ format: String, in timeZone: TimeZone, locale: String = "en_US_POSIX"
+    ) -> DateFormatter {
         let formatter = DateFormatter()
-        formatter.locale = .current
+        formatter.locale = Locale(identifier: locale)
         // 系统可能使用佛历、和历等；1582 年以前也按 ISO 8601 规定的公历往前推
         formatter.calendar = Calendar(identifier: .gregorian)
         formatter.gregorianStartDate = Date(timeIntervalSince1970: -1e14)
