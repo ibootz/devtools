@@ -36,7 +36,9 @@ struct ContentView: View {
             }
         } detail: {
             if let tool = ToolRegistry.shared.tool(withID: selectedToolID) {
+                // 切换工具时强制重建，避免上一个工具的输入残留。
                 ToolView(tool: tool)
+                    .id(tool.id)
             } else {
                 ContentUnavailableView(
                     "未选择工具",

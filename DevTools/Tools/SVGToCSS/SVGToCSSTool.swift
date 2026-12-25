@@ -14,7 +14,6 @@ enum SVGToCSSTool {
 }
 
 struct SVGToCSSView: View {
-    @State private var input = ""
     @State private var encoding: SVGToCSSOptions.Encoding = .urlEncoded
     @State private var includeRepeat = true
     @State private var includeSize = true
@@ -29,26 +28,17 @@ struct SVGToCSSView: View {
         )
     }
 
-    private var conversion: (output: String, error: String?) {
-        guard !input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            return ("", nil)
-        }
-        do {
-            return (try SVGToCSSLogic.convert(input, options: options), nil)
-        } catch {
-            return ("", error.localizedDescription)
-        }
-    }
-
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            ToolSectionTitle("Input SVG")
-            MonospaceTextEditor(
-                placeholder: "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\"><path d=\"...\"/></svg>",
-                text: $input,
-                minHeight: 180
-            )
-
+        TextConversionView(
+            inputTitle: "Input SVG",
+            inputPlaceholder: "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\"><path d=\"...\"/></svg>",
+            inputMinHeight: 180,
+            outputTitle: "Output CSS",
+            outputPlaceholder: "CSS 输出",
+            outputMinHeight: 180
+        ) { input in
+            try SVGToCSSLogic.convert(input, options: options)
+        } options: {
             HStack(spacing: 12) {
                 Picker("编码", selection: $encoding) {
                     ForEach(SVGToCSSOptions.Encoding.allCases) { item in
@@ -64,24 +54,9 @@ struct SVGToCSSView: View {
                     .toggleStyle(.checkbox)
             }
 
-            HStack(spacing: 8) {
-                TextField("CSS 选择器（可选，如 .icon）", text: $selector)
-                    .textFieldStyle(.roundedBorder)
-                    .font(.system(.body, design: .monospaced))
-                PasteButton(text: $input)
-                Button("Clear") { input = "" }
-            }
-
-            if let error = conversion.error {
-                ErrorBanner(message: error)
-            }
-
-            HStack {
-                ToolSectionTitle("Output CSS")
-                Spacer()
-                CopyButton(text: conversion.output)
-            }
-            OutputBox(text: conversion.output, minHeight: 180, placeholder: "CSS 输出")
+            TextField("CSS 选择器（可选，如 .icon）", text: $selector)
+                .textFieldStyle(.roundedBorder)
+                .font(.system(.body, design: .monospaced))
         }
     }
 }

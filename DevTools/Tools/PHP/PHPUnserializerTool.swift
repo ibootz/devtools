@@ -14,45 +14,25 @@ enum PHPUnserializerTool {
 }
 
 struct PHPUnserializerView: View {
-    @State private var input = ""
     @State private var prettyPrinted = true
     @State private var includeClassName = false
 
-    private var conversion: (output: String, error: String?) {
-        guard !input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            return ("", nil)
-        }
-        do {
-            let text = try PHPUnserializerLogic.convert(
+    var body: some View {
+        TextConversionView(
+            inputTitle: "PHP serialize 输入",
+            inputPlaceholder: "粘贴 serialize 字符串，例如 a:2:{s:4:\"name\";s:6:\"张三\";s:3:\"age\";i:30;}",
+            outputTitle: "JSON 输出",
+            outputPlaceholder: "反序列化结果",
+            copyTitle: "Copy JSON"
+        ) { input in
+            try PHPUnserializerLogic.convert(
                 input,
                 options: PHPUnserializerLogic.Options(
                     prettyPrinted: prettyPrinted,
                     includeClassName: includeClassName
                 )
             )
-            return (text, nil)
-        } catch {
-            return ("", error.localizedDescription)
-        }
-    }
-
-    var body: some View {
-        let result = conversion
-        VStack(alignment: .leading, spacing: 12) {
-            ToolSectionTitle("PHP serialize 输入")
-            MonospaceTextEditor(
-                placeholder: "粘贴 serialize 字符串，例如 a:2:{s:4:\"name\";s:6:\"张三\";s:3:\"age\";i:30;}",
-                text: $input,
-                minHeight: 160
-            )
-
-            HStack(spacing: 8) {
-                PasteButton(text: $input)
-                Button("Clear") { input = "" }
-                Spacer()
-                CopyButton(text: result.output, title: "Copy JSON")
-            }
-
+        } options: {
             HStack(spacing: 16) {
                 Toggle("美化输出", isOn: $prettyPrinted)
                     .toggleStyle(.checkbox)
@@ -65,13 +45,6 @@ struct PHPUnserializerView: View {
             Text("支持 N; b:; i:; d:; s:<字节长度>:\"...\"; a:...; O:...;，错误信息带偏移。")
                 .font(.caption)
                 .foregroundStyle(.secondary)
-
-            if let error = result.error {
-                ErrorBanner(message: error)
-            }
-
-            ToolSectionTitle("JSON 输出")
-            OutputBox(text: result.output, minHeight: 160, placeholder: "反序列化结果")
         }
     }
 }

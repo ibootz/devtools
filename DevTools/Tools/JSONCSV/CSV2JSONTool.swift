@@ -14,18 +14,20 @@ enum CSV2JSONTool {
 }
 
 struct CSV2JSONView: View {
-    @State private var input = ""
     @State private var delimiter = ","
     @State private var hasHeader = true
     @State private var inferTypes = false
     @State private var prettyPrinted = true
 
-    private var conversion: (output: String, error: String?) {
-        guard !input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            return ("", nil)
-        }
-        do {
-            let text = try CSV2JSONLogic.convert(
+    var body: some View {
+        TextConversionView(
+            inputTitle: "CSV 输入",
+            inputPlaceholder: "粘贴 CSV 文本，例如 name,age\nAlice,30\nBob,25",
+            outputTitle: "JSON 输出",
+            outputPlaceholder: "转换结果",
+            copyTitle: "Copy JSON"
+        ) { input in
+            try CSV2JSONLogic.convert(
                 input,
                 options: CSV2JSONLogic.Options(
                     delimiter: delimiter,
@@ -34,29 +36,7 @@ struct CSV2JSONView: View {
                     prettyPrinted: prettyPrinted
                 )
             )
-            return (text, nil)
-        } catch {
-            return ("", error.localizedDescription)
-        }
-    }
-
-    var body: some View {
-        let result = conversion
-        VStack(alignment: .leading, spacing: 12) {
-            ToolSectionTitle("CSV 输入")
-            MonospaceTextEditor(
-                placeholder: "粘贴 CSV 文本，例如 name,age\nAlice,30\nBob,25",
-                text: $input,
-                minHeight: 160
-            )
-
-            HStack(spacing: 8) {
-                PasteButton(text: $input)
-                Button("Clear") { input = "" }
-                Spacer()
-                CopyButton(text: result.output, title: "Copy JSON")
-            }
-
+        } options: {
             HStack(spacing: 16) {
                 Picker("分隔符", selection: $delimiter) {
                     Text("逗号 (,)").tag(",")
@@ -77,13 +57,6 @@ struct CSV2JSONView: View {
                     .toggleStyle(.checkbox)
             }
             .font(.callout)
-
-            if let error = result.error {
-                ErrorBanner(message: error)
-            }
-
-            ToolSectionTitle("JSON 输出")
-            OutputBox(text: result.output, minHeight: 160, placeholder: "转换结果")
         }
     }
 }

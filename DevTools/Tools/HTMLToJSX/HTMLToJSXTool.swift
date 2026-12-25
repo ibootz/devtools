@@ -14,33 +14,20 @@ enum HTMLToJSXTool {
 }
 
 struct HTMLToJSXView: View {
-    @State private var input = ""
     @State private var indent = "  "
 
-    private var conversion: (output: String, error: String?) {
-        guard !input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            return ("", nil)
-        }
-        do {
-            let output = try HTMLToJSXLogic.convert(input, options: HTMLToJSXOptions(indent: indent))
-            return (output, nil)
-        } catch {
-            return ("", error.localizedDescription)
-        }
-    }
-
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            ToolSectionTitle("Input HTML")
-            MonospaceTextEditor(
-                placeholder: "<div class=\"container\" style=\"color: red\">Hello</div>",
-                text: $input,
-                minHeight: 180
-            )
-
+        TextConversionView(
+            inputTitle: "Input HTML",
+            inputPlaceholder: "<div class=\"container\" style=\"color: red\">Hello</div>",
+            inputMinHeight: 180,
+            outputTitle: "Output JSX",
+            outputPlaceholder: "JSX 输出",
+            outputMinHeight: 200
+        ) { input in
+            try HTMLToJSXLogic.convert(input, options: HTMLToJSXOptions(indent: indent))
+        } options: {
             HStack(spacing: 8) {
-                PasteButton(text: $input)
-                Button("Clear") { input = "" }
                 Spacer()
                 Picker("缩进", selection: $indent) {
                     Text("2 空格").tag("  ")
@@ -49,17 +36,6 @@ struct HTMLToJSXView: View {
                 }
                 .frame(maxWidth: 220)
             }
-
-            if let error = conversion.error {
-                ErrorBanner(message: error)
-            }
-
-            HStack {
-                ToolSectionTitle("Output JSX")
-                Spacer()
-                CopyButton(text: conversion.output)
-            }
-            OutputBox(text: conversion.output, minHeight: 200, placeholder: "JSX 输出")
         }
     }
 }
