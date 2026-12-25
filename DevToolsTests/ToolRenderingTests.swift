@@ -90,7 +90,11 @@ class ToolRenderingTestCase: XCTestCase {
                 Self.wait(for: sample.expected, in: content),
                 "\(tool.id)：界面上没有出现「\(sample.expected)」，实际为 \(Self.outputs(in: content))"
             )
-            if let shots { try Self.capture(window, named: tool.id, into: shots) }
+            if let shots {
+                for appearance in Self.appearances {
+                    try Self.capture(window, named: tool.id, in: appearance, into: shots)
+                }
+            }
         }
     }
 
@@ -109,7 +113,7 @@ class ToolRenderingTestCase: XCTestCase {
         return window
     }
 
-    private static func settle(_ view: NSView, for seconds: TimeInterval = 0.03) {
+    fileprivate static func settle(_ view: NSView, for seconds: TimeInterval = 0.03) {
         view.layoutSubtreeIfNeeded()
         RunLoop.main.run(until: Date().addingTimeInterval(seconds))
     }
@@ -165,21 +169,36 @@ class ToolRenderingTestCase: XCTestCase {
         return own + children.flatMap { labels(of: $0, depth: depth + 1) }
     }
 
-    private static func descendants(of view: NSView) -> [NSView] {
+    fileprivate static func descendants(of view: NSView) -> [NSView] {
         view.subviews.flatMap { [$0] + descendants(of: $0) }
     }
 
-    private static func capture(_ window: NSWindow, named name: String, into folder: URL) throws {
+    /// 由窗口服务器合成的画面，含标题栏、侧栏材质与网页内容；`cacheDisplay` 画不出这些。
+    ///
+    /// 新版 SDK 不再对 Swift 开放这个函数，截自己进程的窗口也不需要录屏权限，故按符号名取用。
+    private static func snapshot(of window: NSWindow) -> CGImage? {
+        typealias Create = @convention(c) (CGRect, UInt32, UInt32, UInt32) -> Unmanaged<CGImage>?
+        guard let symbol = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "CGWindowListCreateImage") else { return nil }
+        let includingWindow: UInt32 = 1 << 3
+        let ignoringFraming: UInt32 = 1 << 0
+        return unsafeBitCast(symbol, to: Create.self)(.null, includingWindow, UInt32(window.windowNumber), ignoringFraming)?
+            .takeRetainedValue()
+    }
+
+    fileprivate static let appearances = [(suffix: "light", name: NSAppearance.Name.aqua), (suffix: "dark", name: .darkAqua)]
+
+    fileprivate static func capture(
+        _ window: NSWindow,
+        named name: String,
+        in appearance: (suffix: String, name: NSAppearance.Name),
+        into folder: URL
+    ) throws {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        let view = try XCTUnwrap(window.contentView)
-        settle(view, for: 0.4) // 等网页预览加载
-        for (suffix, appearance) in [("light", NSAppearance.Name.aqua), ("dark", .darkAqua)] {
-            window.appearance = NSAppearance(named: appearance)
-            settle(view, for: 0.25)
-            let bitmap = try XCTUnwrap(view.bitmapImageRepForCachingDisplay(in: view.bounds))
-            view.cacheDisplay(in: view.bounds, to: bitmap)
-            try bitmap.representation(using: .png, properties: [:])?.write(to: folder.appendingPathComponent("\(name)-\(suffix).png"))
-        }
+        window.appearance = NSAppearance(named: appearance.name)
+        settle(try XCTUnwrap(window.contentView), for: 0.4) // 等网页预览与外观切换完成
+        let image = NSBitmapImageRep(cgImage: try XCTUnwrap(snapshot(of: window)))
+        try image.representation(using: .png, properties: [:])?
+            .write(to: folder.appendingPathComponent("\(name)-\(appearance.suffix).png"))
     }
 }
 
@@ -201,4 +220,68 @@ final class ConverterRenderingTests: ToolRenderingTestCase {
 
 final class GeneratorRenderingTests: ToolRenderingTestCase {
     func testEveryToolRespondsToTyping() throws { try check(.generator) }
+}
+
+/// 整个窗口：侧栏、标题栏与工具区。
+final class ShellRenderingTests: ToolRenderingTestCase {
+    private let suite = "ShellRenderingTests"
+
+    override func tearDown() async throws {
+        UserDefaults().removePersistentDomain(forName: suite)
+    }
+
+    private func open(_ library: ToolLibrary, size: NSSize) throws -> (NSWindow, NSView) {
+        let window = NSWindow(
+            contentRect: NSRect(origin: NSPoint(x: -20_000, y: -20_000), size: size),
+            styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
+            backing: .buffered, defer: false
+        )
+        window.isReleasedWhenClosed = false
+        window.contentView = NSHostingView(rootView: ContentView(library: library))
+        window.orderBack(nil)
+        let content = try XCTUnwrap(window.contentView)
+        Self.settle(content, for: 0.3)
+        return (window, content)
+    }
+
+    func testSwitchingToolsKeepsTheirInput() throws {
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let library = ToolLibrary(defaults: defaults)
+        library.selection = "urlencode"
+        let (window, content) = try open(library, size: NSSize(width: 1180, height: 780))
+        defer { window.close() }
+
+        func editors() -> [PlaceholderTextView] {
+            Self.descendants(of: content).compactMap { $0 as? PlaceholderTextView }
+        }
+        let input = try XCTUnwrap(editors().first(where: \.isEditable))
+        input.insertText("a b", replacementRange: NSRange(location: 0, length: 0))
+        Self.settle(content, for: 0.1)
+        library.selection = "jsonformatter"
+        Self.settle(content, for: 0.2)
+        XCTAssertFalse(input.isEditable, "隐藏的工具不应再接受输入")
+        library.selection = "urlencode"
+        Self.settle(content, for: 0.2)
+        XCTAssertTrue(input.isEditable)
+        XCTAssertEqual(input.string, "a b")
+        XCTAssertTrue(editors().contains { $0.string == "a%20b" })
+    }
+
+    func testCaptureWholeWindow() throws {
+        guard let folder = ProcessInfo.processInfo.environment["DT_SHOTS"] else { throw XCTSkip("只在需要截图时运行") }
+        let library = ToolLibrary(defaults: try XCTUnwrap(UserDefaults(suiteName: suite)))
+        library.selection = "textdiff"
+        library.toggleFavorite("jwt")
+        library.toggleFavorite("jsonformatter")
+        // 工具栏材质不随窗口外观即时切换，须在开窗前就定好外观。
+        defer { NSApp.appearance = nil }
+        for appearance in Self.appearances {
+            NSApp.appearance = NSAppearance(named: appearance.name)
+            for (name, size) in [("shell", NSSize(width: 1180, height: 780)), ("shell-small", NSSize(width: 860, height: 560))] {
+                let (window, _) = try open(library, size: size)
+                defer { window.close() }
+                try Self.capture(window, named: name, in: appearance, into: URL(fileURLWithPath: folder))
+            }
+        }
+    }
 }

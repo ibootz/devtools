@@ -1,9 +1,13 @@
 import SwiftUI
 
 struct ContentView: View {
-    @State private var library = ToolLibrary()
+    @State private var library: ToolLibrary
     @State private var columns: NavigationSplitViewVisibility = .all
     @State private var searchRequest = 0
+
+    init(library: ToolLibrary? = nil) {
+        _library = State(initialValue: library ?? ToolLibrary())
+    }
 
     private var selectedTool: Tool? { ToolRegistry.shared.tool(withID: library.selection) }
 
