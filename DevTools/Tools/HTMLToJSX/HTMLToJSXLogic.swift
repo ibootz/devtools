@@ -627,7 +627,8 @@ enum HTMLToJSXLogic {
         let mapped = mapAttributeName(attr.name)
 
         if lower == "style" {
-            let body = styleObject(attr.value ?? "")
+            // 先解码再拆声明，否则实体里的 `;` 会被当成声明分隔符
+            let body = styleObject(HTMLEncodeLogic.decode(attr.value ?? ""))
             return body.isEmpty ? "style={{}}" : "style={{ \(body) }}"
         }
         if booleanAttributes.contains(lower) {
