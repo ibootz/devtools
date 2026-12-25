@@ -1,6 +1,6 @@
 # DevTools
 
-DevTools 是一款面向开发者的 macOS 原生工具箱，内置 47 个常用工具，覆盖检查、格式化、编码、转换、生成五大类。界面使用 SwiftUI 编写，每个工具带独立逻辑层、SwiftUI 视图与 XCTest 单元测试。
+DevTools 是一款面向开发者的 macOS 原生工具箱，内置 47 个常用工具，覆盖检查、格式化、编码、转换、生成五大类。界面使用 SwiftUI 编写，需要 macOS 14 或更高版本。输入即出结果，全部在本机计算。
 
 ## 构建与运行
 
@@ -24,19 +24,33 @@ DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer \
   -derivedDataPath build/DerivedData -destination 'platform=macOS' test
 ```
 
+在命令末尾加 `-parallel-testing-enabled YES` 可以并行跑，更快。测试期间会短暂弹出 DevTools 窗口，属正常现象。
+
 也可以直接用 Xcode 打开 `DevTools.xcodeproj` 后 ⌘R / ⌘U。
+
+## 使用
+
+| 快捷键 | 作用 |
+|---|---|
+| ⌘K | 搜索工具；多个词用空格隔开，须全部命中 |
+| ⌘D | 收藏或取消收藏当前工具，收藏的工具排在侧边栏最前 |
+| ⇧⌘V | 把剪贴板内容粘贴进主输入框 |
+| ⇧⌘C | 复制主要结果 |
+| ⌘R | 重新生成（UUID、Lorem Ipsum、随机字符串）；在 Unix 时间戳里填入当前时间 |
+
+上次打开的工具、收藏和折叠的分组会跨启动保留；输入内容不写入磁盘，只在最近用过的 6 个工具之间切换时保留。
 
 ## 目录
 
 | 路径 | 内容 |
 |---|---|
 | `DevTools.xcodeproj/` | 手写工程文件（objectVersion 77，文件夹自动同步，新增文件不用改工程） |
-| `DevTools/App/` | 入口 `DevToolsApp.swift`、主窗口 `ContentView.swift` |
-| `DevTools/Core/` | `Tool` 模型、`ToolRegistry` 注册表、`ToolView` 外壳 |
-| `DevTools/Components/` | 共享组件：复制/粘贴按钮、文本编辑器、输出框、错误横幅等 |
+| `DevTools/App/` | 入口 `DevToolsApp.swift`、主窗口 `ContentView.swift`、侧边栏 `Sidebar.swift` |
+| `DevTools/Core/` | `Tool` 模型、`ToolRegistry` 注册表与搜索、`ToolLibrary` 收藏与选中状态、`ToolView` 外壳，以及多个工具共用的 `JSONDocument`（JSON 解析与输出）、`Base64Decoding` |
+| `DevTools/Components/` | 共用界面：`Theme` 尺寸与颜色、`CodeTextView` 代码编辑区、`Panels` 与 `Controls` 面板和选项、`TextConversionView` 单输入单输出工具的整页视图 |
 | `DevTools/Services/` | `LicenseService` 预留接口（当前为免费实现） |
 | `DevTools/Tools/` | 47 个工具，每个工具一个子目录（逻辑 + 视图 + `XxxTool.swift`） |
-| `DevToolsTests/` | 每个工具一个 `XxxTests.swift`，另有 `SmokeTests.swift` 校验 47 个工具全部注册 |
+| `DevToolsTests/` | 每个工具一个 `XxxTests.swift` 测逻辑；`ToolRenderingTests.swift` 把每个工具渲染到窗口里，键入内容并核对界面上的结果；`SmokeTests.swift` 校验 47 个工具全部注册 |
 | `build/` | 本机构建产物（可删，重建即恢复） |
 
 ## 工具一览
@@ -53,8 +67,20 @@ DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer \
 
 ## 新增一个工具
 
-1. 在 `DevTools/Tools/<工具名>/` 下建逻辑、视图和 `XxxTool.swift`，写一个 `static let tool = Tool(...)`。
+1. 在 `DevTools/Tools/<工具名>/` 下建 `XxxLogic.swift`（纯函数，不引用 SwiftUI）和 `XxxTool.swift`（视图与 `static let tool = Tool(...)`）。只有一个输入框和一个结果框的工具直接用 `TextConversionView`。
 2. 在 `DevTools/Core/ToolRegistry.swift` 的 `tools` 数组里加一行 `XxxTool.tool`。
-3. 在 `DevToolsTests/` 下加对应的 `XxxTests.swift`。
+3. 在 `DevToolsTests/` 下加对应的 `XxxTests.swift`，把工具 id 加进 `SmokeTests.swift`，再到 `ToolRenderingTests.swift` 的 `samples` 里加一行示例输入与预期结果。
 
 工程用文件夹同步，新文件会随文件夹自动进 target，不用改 `project.pbxproj`。
+
+## 检查界面外观
+
+设置 `TEST_RUNNER_DT_SHOTS` 后运行界面测试，会把每个工具的浅色与深色截图写进该目录：
+
+```sh
+TEST_RUNNER_DT_SHOTS="$PWD/build/shots" \
+DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer \
+  /Applications/Xcode.app/Contents/Developer/usr/bin/xcodebuild \
+  -project DevTools.xcodeproj -scheme DevTools -configuration Debug \
+  -derivedDataPath build/DerivedData -destination 'platform=macOS' test
+```
