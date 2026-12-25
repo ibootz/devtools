@@ -14,35 +14,26 @@ enum JSON2CSVTool {
 }
 
 struct JSON2CSVView: View {
-    @State private var delimiter = ","
-    @State private var includeHeader = true
+    @State private var options = JSON2CSVLogic.Options(delimiter: ",", includeHeader: true)
 
     var body: some View {
         TextConversionView(
-            inputTitle: "JSON 输入",
-            inputPlaceholder: "粘贴 JSON 数组，例如 [{\"name\":\"Alice\",\"age\":30}]",
-            outputTitle: "CSV 输出",
-            outputPlaceholder: "转换结果",
-            copyTitle: "Copy CSV"
-        ) { input in
-            try JSON2CSVLogic.convert(
-                input,
-                options: JSON2CSVLogic.Options(delimiter: delimiter, includeHeader: includeHeader)
-            )
+            inputTitle: "JSON",
+            inputPlaceholder: "[{\"name\":\"Alice\",\"age\":30}]",
+            outputTitle: "CSV",
+            settings: options
+        ) { input, options in
+            try JSON2CSVLogic.convert(input, options: options)
         } options: {
-            HStack(spacing: 16) {
-                Picker("分隔符", selection: $delimiter) {
+            OptionField("分隔符") {
+                Picker("分隔符", selection: $options.delimiter) {
                     Text("逗号 (,)").tag(",")
                     Text("分号 (;)").tag(";")
                     Text("制表符 (Tab)").tag("\t")
                     Text("竖线 (|)").tag("|")
                 }
-                .frame(maxWidth: 220)
-
-                Toggle("包含表头", isOn: $includeHeader)
-                    .toggleStyle(.checkbox)
             }
-            .font(.callout)
+            Toggle("包含表头", isOn: $options.includeHeader)
         }
     }
 }

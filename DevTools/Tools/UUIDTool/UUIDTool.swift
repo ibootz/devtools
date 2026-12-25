@@ -19,213 +19,152 @@ private struct UUIDNamespacePreset: Identifiable {
 }
 
 struct UUIDToolView: View {
-    @State private var kind: UUIDGenerateKind = .uuidV4
-    @State private var count = 1
-    @State private var uppercase = false
-    @State private var namespace = UUIDToolLogic.Namespace.dns
-    @State private var name = ""
-    @State private var generated = ""
-    @State private var generateError: String?
-
-    @State private var decodeInput = ""
-    @State private var decoded: DecodedIdentifier?
-    @State private var decodeError: String?
-
-    private static let namespacePresets: [UUIDNamespacePreset] = [
-        UUIDNamespacePreset(id: "DNS", value: UUIDToolLogic.Namespace.dns),
-        UUIDNamespacePreset(id: "URL", value: UUIDToolLogic.Namespace.url),
-        UUIDNamespacePreset(id: "OID", value: UUIDToolLogic.Namespace.oid),
-        UUIDNamespacePreset(id: "X500", value: UUIDToolLogic.Namespace.x500),
-    ]
+    @State private var isDecoding = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 18) {
-            generateSection
-            Divider()
-            decodeSection
+        VStack(alignment: .leading, spacing: Theme.Spacing.regular) {
+            ModePicker("操作", selection: $isDecoding, options: [(false, "生成"), (true, "解析")])
+            // 两页都保留，切换时不丢内容。
+            ZStack(alignment: .top) {
+                UUIDGenerator().opacity(isDecoding ? 0 : 1).disabled(isDecoding).accessibilityHidden(isDecoding)
+                UUIDDecoder().opacity(isDecoding ? 1 : 0).disabled(!isDecoding).accessibilityHidden(!isDecoding)
+            }
         }
     }
+}
 
-    // MARK: - 生成区
+private struct UUIDGenerator: View {
+    private struct Request: Equatable {
+        var kind = UUIDGenerateKind.uuidV4
+        var count = 1
+        var uppercase = false
+        var namespace = UUIDToolLogic.Namespace.dns
+        var name = ""
 
-    private var generateSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            ToolSectionTitle("Generate")
+        var isNameBased: Bool { kind == .uuidV3 || kind == .uuidV5 }
+    }
 
-            HStack(spacing: 12) {
-                Picker("Type", selection: $kind) {
-                    ForEach(UUIDGenerateKind.allCases) { item in
-                        Text(item.title).tag(item)
+    private static let namespaces: [(value: String, title: String)] = [
+        (UUIDToolLogic.Namespace.dns, "DNS"),
+        (UUIDToolLogic.Namespace.url, "URL"),
+        (UUIDToolLogic.Namespace.oid, "OID"),
+        (UUIDToolLogic.Namespace.x500, "X500"),
+    ]
+
+    @State private var request = Request()
+    @State private var output = ""
+    @State private var errorMessage: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Theme.Spacing.regular) {
+            OptionBar {
+                OptionField("类型") {
+                    Picker("类型", selection: $request.kind) {
+                        ForEach(UUIDGenerateKind.allCases) { Text($0.title).tag($0) }
                     }
                 }
-                .labelsHidden()
-                .frame(maxWidth: 220)
-
-                Stepper("Count: \(count)", value: $count, in: UUIDToolLogic.batchCountRange)
-                Toggle("Uppercase UUID", isOn: $uppercase)
-                    .toggleStyle(.checkbox)
-                    .disabled(!kind.isUUID)
+                NumberField("数量", value: $request.count, range: UUIDToolLogic.batchCountRange)
+                if request.kind.isUUID { Toggle("大写", isOn: $request.uppercase) }
+                Button { generate() } label: { Label("重新生成", systemImage: "arrow.clockwise") }
+                    .keyboardShortcut("r")
+                    .help("重新生成（⌘R）")
+                if request.kind == .nanoID { HintText("长度固定 21，使用 64 字符 URL 安全字母表") }
             }
-
-            if kind == .uuidV3 || kind == .uuidV5 {
-                VStack(alignment: .leading, spacing: 8) {
-                    HStack(spacing: 8) {
-                        TextField("Namespace UUID", text: $namespace)
-                            .textFieldStyle(.roundedBorder)
-                            .font(.system(.body, design: .monospaced))
-                        ForEach(Self.namespacePresets) { preset in
-                            Button(preset.id) { namespace = preset.value }
-                        }
+            if request.isNameBased {
+                LineInput("名称", text: $request.name, placeholder: "example.com")
+                HStack(spacing: Theme.Spacing.small) {
+                    LineInput("命名空间", text: $request.namespace, placeholder: "UUID", isPrimary: false)
+                    ForEach(Self.namespaces, id: \.title) { preset in
+                        Button(preset.title) { request.namespace = preset.value }
                     }
-                    TextField("Name", text: $name)
-                        .textFieldStyle(.roundedBorder)
                 }
             }
-
-            if kind == .nanoID {
-                Text("Nano ID 长度固定 21，使用 64 字符 URL 安全字母表。")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-
-            HStack(spacing: 8) {
-                Button("Generate") { generate() }
-                Button("Clear") {
-                    generated = ""
-                    generateError = nil
-                }
-                Spacer()
-                CopyButton(text: generated)
-            }
-
-            if let generateError {
-                ErrorBanner(message: generateError)
-            }
-            OutputBox(text: generated, minHeight: 100, placeholder: "生成结果")
+            CodeOutput("结果", text: output, error: errorMessage)
         }
+        .onAppear { if output.isEmpty { generate() } }
+        .onChange(of: request) { generate() }
     }
 
     private func generate() {
-        generateError = nil
         do {
-            let lines = try UUIDToolLogic.generate(
-                kind,
-                count: count,
-                uppercase: uppercase,
-                namespace: namespace,
-                name: name
+            output = try UUIDToolLogic.generate(
+                request.kind,
+                count: request.count,
+                uppercase: request.uppercase,
+                namespace: request.namespace,
+                name: request.name
             )
-            generated = lines.joined(separator: "\n")
+            .joined(separator: "\n")
+            errorMessage = nil
         } catch {
-            generated = ""
-            generateError = error.localizedDescription
+            output = ""
+            errorMessage = error.localizedDescription
+        }
+    }
+}
+
+private struct UUIDDecoder: View {
+    @State private var input = ""
+
+    private func evaluate() -> (items: [ResultItem], error: String?) {
+        let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return ([], nil) }
+        do {
+            return (Self.items(of: try UUIDToolLogic.decode(trimmed)), nil)
+        } catch {
+            return ([], error.localizedDescription)
         }
     }
 
-    // MARK: - 解码区
-
-    private var decodeSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            ToolSectionTitle("Decode")
-
-            HStack(spacing: 8) {
-                TextField("输入 UUID、ULID 或 ObjectID", text: $decodeInput)
-                    .textFieldStyle(.roundedBorder)
-                    .font(.system(.body, design: .monospaced))
-                PasteButton(text: $decodeInput)
-                Button("Clear") { decodeInput = "" }
-            }
-
-            if let decodeError, !decodeInput.isEmpty {
-                ErrorBanner(message: decodeError)
-            } else if decodeInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                Text("自动识别 UUID v1/v3/v4/v5、ULID 与 MongoDB ObjectID。")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-
-            if let decoded {
-                decodedFields(decoded)
-            }
-        }
-        .onChange(of: decodeInput) { _, newValue in
-            decode(newValue)
+    var body: some View {
+        let result = evaluate()
+        VStack(alignment: .leading, spacing: Theme.Spacing.regular) {
+            LineInput("标识符", text: $input, placeholder: "UUID、ULID 或 ObjectID")
+            ResultPanel(
+                title: "解析结果",
+                items: result.items,
+                emptyText: "自动识别 UUID、ULID 与 MongoDB ObjectID",
+                emptyImage: "number.square",
+                error: result.error
+            )
         }
     }
 
-    @ViewBuilder
-    private func decodedFields(_ identifier: DecodedIdentifier) -> some View {
+    private static func items(of identifier: DecodedIdentifier) -> [ResultItem] {
         switch identifier {
         case .uuid(let uuid):
-            Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 6) {
-                row("Type", "UUID v\(uuid.version)")
-                row("Normalized", uuid.normalized)
-                row("Raw", uuid.raw)
-                row("Version", uuid.versionDescription)
-                row("Variant", uuid.variant)
-                if let milliseconds = uuid.timestampMilliseconds {
-                    row("Timestamp (ms)", String(milliseconds))
-                    row("Timestamp", formatTimestamp(uuid.timestamp))
-                }
-                if let clockSequence = uuid.clockSequence {
-                    row("Clock sequence", String(clockSequence))
-                }
-                if let node = uuid.node {
-                    row("Node", node)
-                }
+            var items = [
+                ResultItem("类型", "UUID v\(uuid.version)"),
+                ResultItem("标准写法", uuid.normalized),
+                ResultItem("十六进制", uuid.raw),
+                ResultItem("版本说明", uuid.versionDescription),
+                ResultItem("变体", uuid.variant),
+            ]
+            if let milliseconds = uuid.timestampMilliseconds {
+                items.append(ResultItem("时间戳（毫秒）", String(milliseconds)))
+                items.append(ResultItem("时间", uuid.timestamp?.ISO8601Format() ?? ""))
             }
-            .textSelection(.enabled)
+            if let clockSequence = uuid.clockSequence { items.append(ResultItem("时钟序列", String(clockSequence))) }
+            if let node = uuid.node { items.append(ResultItem("节点", node)) }
+            return items
         case .ulid(let ulid):
-            Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 6) {
-                row("Type", "ULID")
-                row("Normalized", ulid.normalized)
-                row("Timestamp (ms)", String(ulid.timestampMilliseconds))
-                row("Timestamp", formatTimestamp(ulid.timestamp))
-                row("Randomness", ulid.randomness)
-                row("Random bytes (hex)", ulid.randomBytesHex)
-            }
-            .textSelection(.enabled)
+            return [
+                ResultItem("类型", "ULID"),
+                ResultItem("标准写法", ulid.normalized),
+                ResultItem("时间戳（毫秒）", String(ulid.timestampMilliseconds)),
+                ResultItem("时间", ulid.timestamp.ISO8601Format()),
+                ResultItem("随机部分", ulid.randomness),
+                ResultItem("随机字节", ulid.randomBytesHex),
+            ]
         case .objectID(let objectID):
-            Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 6) {
-                row("Type", "MongoDB ObjectID")
-                row("Normalized", objectID.normalized)
-                row("Timestamp (s)", String(objectID.timestampSeconds))
-                row("Timestamp", formatTimestamp(objectID.timestamp))
-                row("Random (hex)", objectID.randomHex)
-                row("Counter", String(objectID.counter))
-            }
-            .textSelection(.enabled)
-        }
-    }
-
-    private func row(_ label: String, _ value: String) -> some View {
-        GridRow(alignment: .firstTextBaseline) {
-            Text(label)
-                .foregroundStyle(.secondary)
-                .gridColumnAlignment(.trailing)
-            Text(value)
-                .font(.system(.body, design: .monospaced))
-        }
-    }
-
-    private func formatTimestamp(_ date: Date?) -> String {
-        guard let date else { return "—" }
-        return date.ISO8601Format()
-    }
-
-    private func decode(_ input: String) {
-        let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else {
-            decoded = nil
-            decodeError = nil
-            return
-        }
-        do {
-            decoded = try UUIDToolLogic.decode(trimmed)
-            decodeError = nil
-        } catch {
-            decoded = nil
-            decodeError = error.localizedDescription
+            return [
+                ResultItem("类型", "MongoDB ObjectID"),
+                ResultItem("标准写法", objectID.normalized),
+                ResultItem("时间戳（秒）", String(objectID.timestampSeconds)),
+                ResultItem("时间", objectID.timestamp.ISO8601Format()),
+                ResultItem("随机值", objectID.randomHex),
+                ResultItem("计数器", String(objectID.counter)),
+            ]
         }
     }
 }

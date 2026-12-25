@@ -17,7 +17,6 @@ struct SCSSView: View {
     var body: some View {
         FormatterToolView(
             inputPlaceholder: "粘贴 SCSS 源码…",
-            outputPlaceholder: "格式化后的 SCSS 输出",
             beautify: { input, options in try SCSSLogic.beautify(input, options: options) },
             minify: { input in try SCSSLogic.minify(input) }
         )

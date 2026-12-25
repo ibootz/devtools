@@ -14,30 +14,19 @@ enum JSON2PHPTool {
 }
 
 struct JSON2PHPView: View {
-    @State private var useShortArray = true
-    @State private var prettyPrinted = true
+    @State private var options = JSON2PHPLogic.Options(useShortArray: true, prettyPrinted: true)
 
     var body: some View {
         TextConversionView(
-            inputTitle: "JSON 输入",
-            inputPlaceholder: "粘贴 JSON，例如 {\"name\": \"Alice\", \"age\": 30, \"tags\": [\"a\", \"b\"]}",
-            outputTitle: "PHP 输出",
-            outputPlaceholder: "转换结果",
-            copyTitle: "Copy PHP"
-        ) { input in
-            try JSON2PHPLogic.convert(
-                input,
-                options: JSON2PHPLogic.Options(useShortArray: useShortArray, prettyPrinted: prettyPrinted)
-            )
+            inputTitle: "JSON",
+            inputPlaceholder: "{\"name\": \"Alice\", \"age\": 30, \"tags\": [\"a\", \"b\"]}",
+            outputTitle: "PHP",
+            settings: options
+        ) { input, options in
+            try JSON2PHPLogic.convert(input, options: options)
         } options: {
-            HStack(spacing: 16) {
-                Toggle("短数组语法 []（关闭则用 array()）", isOn: $useShortArray)
-                    .toggleStyle(.checkbox)
-
-                Toggle("美化输出", isOn: $prettyPrinted)
-                    .toggleStyle(.checkbox)
-            }
-            .font(.callout)
+            Toggle("短数组语法 []（关闭则用 array()）", isOn: $options.useShortArray)
+            Toggle("美化输出", isOn: $options.prettyPrinted)
         }
     }
 }

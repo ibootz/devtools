@@ -16,120 +16,80 @@ enum NumberBaseTool {
 struct NumberBaseView: View {
     @State private var input = ""
     @State private var sourceBase = 10
-    @State private var customBase = 16
+    @State private var customBase = 32
     @State private var uppercase = false
     @State private var includePrefix = false
     @State private var groupSize = 0
 
-    private var trimmedInput: String {
-        input.trimmingCharacters(in: .whitespacesAndNewlines)
-    }
-
-    private var errorMessage: String? {
-        guard !trimmedInput.isEmpty else { return nil }
+    private func evaluate() -> (items: [ResultItem], error: String?) {
+        guard !input.allSatisfy(\.isWhitespace) else { return ([], nil) }
         do {
-            _ = try NumberBaseLogic.parse(input, base: sourceBase)
-            return nil
+            let common = try NumberBaseLogic.convertAll(
+                input,
+                fromBase: sourceBase,
+                uppercase: uppercase,
+                groupSize: groupSize,
+                groupSeparator: " ",
+                includePrefix: includePrefix
+            )
+            let custom = try NumberBaseLogic.convert(
+                input,
+                fromBase: sourceBase,
+                toBase: customBase,
+                uppercase: uppercase,
+                groupSize: groupSize,
+                groupSeparator: " ",
+                includePrefix: includePrefix
+            )
+            return (common.map { ResultItem(Self.title($0.base), $0.value) } + [ResultItem(Self.title(customBase), custom)], nil)
         } catch {
-            return error.localizedDescription
+            return ([], error.localizedDescription)
         }
     }
 
-    private var conversions: [BaseConversion] {
-        guard !trimmedInput.isEmpty, errorMessage == nil else { return [] }
-        return (try? NumberBaseLogic.convertAll(
-            input,
-            fromBase: sourceBase,
-            uppercase: uppercase,
-            groupSize: groupSize,
-            groupSeparator: " ",
-            includePrefix: includePrefix
-        )) ?? []
-    }
-
-    private var customValue: String {
-        guard !trimmedInput.isEmpty, errorMessage == nil else { return "" }
-        return (try? NumberBaseLogic.convert(
-            input,
-            fromBase: sourceBase,
-            toBase: customBase,
-            uppercase: uppercase,
-            groupSize: groupSize,
-            groupSeparator: " ",
-            includePrefix: includePrefix
-        )) ?? ""
-    }
-
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            ToolSectionTitle("Input")
-
-            TextField("请输入数字，如 255、0xff、1_000", text: $input)
-                .textFieldStyle(.roundedBorder)
-                .font(.system(.body, design: .monospaced))
-
-            HStack(spacing: 12) {
-                Picker("Input base", selection: $sourceBase) {
-                    ForEach(NumberBaseLogic.minBase...NumberBaseLogic.maxBase, id: \.self) { base in
-                        Text("\(NumberBaseLogic.baseName(base)) (\(base))").tag(base)
+        let result = evaluate()
+        VStack(alignment: .leading, spacing: Theme.Spacing.regular) {
+            LineInput("数字", text: $input, placeholder: "255、0xff、1_000")
+            OptionBar {
+                basePicker("输入进制", selection: $sourceBase)
+                basePicker("附加输出", selection: $customBase)
+                OptionField("分组") {
+                    Picker("分组", selection: $groupSize) {
+                        Text("不分组").tag(0)
+                        Text("每 3 位").tag(3)
+                        Text("每 4 位").tag(4)
                     }
                 }
-                .frame(maxWidth: 240)
-
-                PasteButton(text: $input)
-                Button("Clear") { input = "" }
+                Toggle("大写", isOn: $uppercase)
+                Toggle("前缀 0b/0o/0x", isOn: $includePrefix)
             }
+            ResultPanel(
+                title: "转换结果",
+                items: result.items,
+                labelWidth: 110,
+                emptyText: "支持 2–36 进制、0b/0o/0x 前缀、下划线分隔与负号",
+                emptyImage: "number",
+                error: result.error
+            )
+        }
+    }
 
-            HStack(spacing: 16) {
-                Toggle("Uppercase", isOn: $uppercase)
-                    .toggleStyle(.checkbox)
-                Toggle("Prefix (0b/0o/0x)", isOn: $includePrefix)
-                    .toggleStyle(.checkbox)
-                Picker("Group", selection: $groupSize) {
-                    Text("No grouping").tag(0)
-                    Text("Every 3 digits").tag(3)
-                    Text("Every 4 digits").tag(4)
-                }
-                .labelsHidden()
-                .frame(maxWidth: 170)
+    private func basePicker(_ title: String, selection: Binding<Int>) -> some View {
+        OptionField(title) {
+            Picker(title, selection: selection) {
+                ForEach(NumberBaseLogic.minBase...NumberBaseLogic.maxBase, id: \.self) { Text(Self.title($0)).tag($0) }
             }
-            .font(.callout)
+        }
+    }
 
-            if let errorMessage {
-                ErrorBanner(message: errorMessage)
-            } else if trimmedInput.isEmpty {
-                Text("支持 2–36 进制、0b/0o/0x 前缀、下划线分隔与负号。")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            } else {
-                ToolSectionTitle("Result")
-                Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 8) {
-                    ForEach(conversions) { item in
-                        GridRow(alignment: .firstTextBaseline) {
-                            Text("\(item.name) (\(item.base))")
-                                .foregroundStyle(.secondary)
-                                .gridColumnAlignment(.trailing)
-                            Text(item.value)
-                                .font(.system(.body, design: .monospaced))
-                                .textSelection(.enabled)
-                            CopyButton(text: item.value)
-                        }
-                    }
-                    GridRow(alignment: .firstTextBaseline) {
-                        Picker("Custom base", selection: $customBase) {
-                            ForEach(NumberBaseLogic.minBase...NumberBaseLogic.maxBase, id: \.self) { base in
-                                Text("\(NumberBaseLogic.baseName(base)) (\(base))").tag(base)
-                            }
-                        }
-                        .labelsHidden()
-                        .frame(maxWidth: 220)
-                        Text(customValue)
-                            .font(.system(.body, design: .monospaced))
-                            .textSelection(.enabled)
-                        CopyButton(text: customValue)
-                    }
-                }
-            }
+    private static func title(_ base: Int) -> String {
+        switch base {
+        case 2: return "二进制 (2)"
+        case 8: return "八进制 (8)"
+        case 10: return "十进制 (10)"
+        case 16: return "十六进制 (16)"
+        default: return "\(base) 进制"
         }
     }
 }

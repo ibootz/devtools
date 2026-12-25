@@ -14,137 +14,75 @@ enum TextDiffTool {
 }
 
 struct TextDiffView: View {
-    @State private var oldText = ""
-    @State private var newText = ""
-    @State private var granularity: TextDiffGranularity = .line
-    @State private var result = TextDiffLogic.diff(old: "", new: "", granularity: .line)
+    private struct Request: Equatable {
+        var old = ""
+        var new = ""
+        var granularity = TextDiffGranularity.line
+    }
+
+    /// 行内高亮用的整段文本与着色范围，随比较结果一起在后台算好。
+    private struct Outcome: Sendable {
+        var result: TextDiffResult?
+        var text = ""
+        var highlights: [TextHighlight] = []
+    }
+
+    private enum Output { case inline, unified }
+
+    @State private var request = Request()
+    @State private var output = Output.inline
+    @State private var outcome = BackgroundValue(Outcome(), syncLimit: 4_096)
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            inputSection
-            controlSection
-            diffSection
-            unifiedSection
-        }
-        .onAppear { recompute() }
-        .onChange(of: oldText) { _, _ in recompute() }
-        .onChange(of: newText) { _, _ in recompute() }
-        .onChange(of: granularity) { _, _ in recompute() }
-    }
-
-    // MARK: - 输入区
-
-    private var inputSection: some View {
-        HStack(alignment: .top, spacing: 12) {
-            VStack(alignment: .leading, spacing: 6) {
-                HStack(spacing: 8) {
-                    ToolSectionTitle("原始文本")
-                    Spacer()
-                    PasteButton(text: $oldText, title: "粘贴")
-                    Button("清空") { oldText = "" }
-                }
-                MonospaceTextEditor(placeholder: "输入原始文本", text: $oldText, minHeight: 180)
+        VStack(alignment: .leading, spacing: Theme.Spacing.regular) {
+            ToolSplit {
+                CodeInput("原始文本", text: $request.old, placeholder: "输入原始文本", minHeight: 160)
+                CodeInput("新文本", text: $request.new, placeholder: "输入新文本", minHeight: 160, isPrimary: false)
             }
-            VStack(alignment: .leading, spacing: 6) {
-                HStack(spacing: 8) {
-                    ToolSectionTitle("新文本")
-                    Spacer()
-                    PasteButton(text: $newText, title: "粘贴")
-                    Button("清空") { newText = "" }
-                }
-                MonospaceTextEditor(placeholder: "输入新文本", text: $newText, minHeight: 180)
-            }
-        }
-    }
-
-    private var controlSection: some View {
-        HStack(spacing: 12) {
-            Picker("粒度", selection: $granularity) {
-                ForEach(TextDiffGranularity.allCases) { granularity in
-                    Text(granularity.title).tag(granularity)
+            OptionBar {
+                ModePicker("粒度", selection: $request.granularity, options: TextDiffGranularity.allCases.map { ($0, $0.title) })
+                ModePicker("显示", selection: $output, options: [(.inline, "行内高亮"), (.unified, "Unified Diff")])
+                if let result = outcome.value.result {
+                    if result.isIdentical {
+                        StatusBadge(text: "完全一致", systemImage: "equal", color: .green)
+                    } else {
+                        StatusBadge(text: "删除 \(result.removedCount)", systemImage: "minus", color: .red)
+                        StatusBadge(text: "新增 \(result.addedCount)", systemImage: "plus", color: .green)
+                    }
                 }
             }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            .frame(maxWidth: 240)
-
-            if result.isIdentical {
-                Text("两段文本完全一致")
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-            } else {
-                Text("删除 \(result.removedCount) · 新增 \(result.addedCount)")
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-            }
-            Spacer()
-        }
-    }
-
-    // MARK: - 差异视图
-
-    private var diffSection: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            ToolSectionTitle("差异视图")
-            ScrollView {
-                if result.segments.isEmpty {
-                    Text(oldText.isEmpty && newText.isEmpty ? "输入两段文本以查看差异" : "没有差异")
-                        .foregroundStyle(.secondary)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(10)
-                } else {
-                    Text(attributedDiff)
-                        .font(.system(.body, design: .monospaced))
-                        .textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(10)
-                }
-            }
-            .frame(minHeight: 150, maxHeight: 280)
-            .background(Color(nsColor: .textBackgroundColor))
-            .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color.secondary.opacity(0.25)))
-        }
-    }
-
-    private var attributedDiff: AttributedString {
-        var output = AttributedString()
-        for segment in result.segments {
-            var piece = AttributedString(segment.text)
-            switch segment.operation {
-            case .equal:
-                break
-            case .delete:
-                piece.foregroundColor = .red
-                piece.backgroundColor = Color.red.opacity(0.14)
-            case .insert:
-                piece.foregroundColor = .green
-                piece.backgroundColor = Color.green.opacity(0.14)
-            }
-            output.append(piece)
-        }
-        return output
-    }
-
-    // MARK: - Unified Diff
-
-    private var unifiedSection: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack {
-                ToolSectionTitle("Unified Diff")
-                Spacer()
-                CopyButton(text: result.unifiedDiff)
-            }
-            OutputBox(
-                text: result.unifiedDiff,
-                minHeight: 140,
-                placeholder: "两段文本完全一致，没有差异"
+            CodeOutput(
+                "差异",
+                text: output == .inline ? outcome.value.text : outcome.value.result?.unifiedDiff ?? "",
+                placeholder: outcome.value.result == nil ? "输入两段文本后显示差异" : "两段文本完全一致",
+                isUpdating: outcome.isUpdating,
+                highlights: output == .inline ? outcome.value.highlights : []
             )
         }
+        .onChange(of: request) { recompute() }
     }
 
-    // MARK: - 计算
-
     private func recompute() {
-        result = TextDiffLogic.diff(old: oldText, new: newText, granularity: granularity)
+        outcome.update(size: request.old.utf8.count + request.new.utf8.count) { [request] in
+            guard !(request.old.isEmpty && request.new.isEmpty) else { return Outcome() }
+            let result = TextDiffLogic.diff(old: request.old, new: request.new, granularity: request.granularity)
+            var outcome = Outcome(result: result)
+            var location = 0
+            for segment in result.segments {
+                let range = NSRange(location: location, length: segment.text.utf16.count)
+                location += range.length
+                outcome.text += segment.text
+                switch segment.operation {
+                case .equal: break
+                case .delete: outcome.highlights.append(Self.highlight(range, .systemRed))
+                case .insert: outcome.highlights.append(Self.highlight(range, .systemGreen))
+                }
+            }
+            return outcome
+        }
+    }
+
+    nonisolated private static func highlight(_ range: NSRange, _ color: NSColor) -> TextHighlight {
+        TextHighlight(range: range, background: color.withAlphaComponent(0.18), foreground: color)
     }
 }

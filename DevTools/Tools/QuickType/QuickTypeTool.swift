@@ -14,36 +14,26 @@ enum QuickTypeTool {
 }
 
 struct QuickTypeView: View {
-    @State private var language: QuickTypeLanguage = .typescript
-    @State private var rootName = "Root"
+    @State private var options = QuickTypeOptions(rootName: "Root", language: .typescript)
 
     var body: some View {
         TextConversionView(
-            inputTitle: "Input JSON",
+            inputTitle: "JSON",
             inputPlaceholder: "{\n  \"id\": 1,\n  \"name\": \"Alice\",\n  \"tags\": [\"swift\", \"macOS\"]\n}",
-            inputMinHeight: 180,
-            outputTitle: "Output",
-            outputPlaceholder: "类型定义输出",
-            outputMinHeight: 240
-        ) { input in
-            try QuickTypeLogic.convert(
-                input,
-                options: QuickTypeOptions(rootName: rootName, language: language)
-            )
+            outputTitle: "类型定义",
+            settings: options
+        ) { input, options in
+            try QuickTypeLogic.convert(input, options: options)
         } options: {
-            HStack(spacing: 8) {
-                Spacer()
-                Text("根类型名")
-                    .foregroundStyle(.secondary)
-                TextField("Root", text: $rootName)
+            OptionField("目标语言") {
+                Picker("目标语言", selection: $options.language) {
+                    ForEach(QuickTypeLanguage.allCases) { Text($0.title).tag($0) }
+                }
+            }
+            OptionField("根类型名") {
+                TextField("Root", text: $options.rootName)
                     .textFieldStyle(.roundedBorder)
                     .frame(width: 140)
-                Picker("目标语言", selection: $language) {
-                    ForEach(QuickTypeLanguage.allCases) { item in
-                        Text(item.title).tag(item)
-                    }
-                }
-                .frame(maxWidth: 200)
             }
         }
     }

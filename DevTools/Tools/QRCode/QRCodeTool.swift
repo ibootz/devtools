@@ -16,219 +16,144 @@ enum QRCodeTool {
 }
 
 struct QRCodeView: View {
-    @State private var text = ""
-    @State private var correctionLevel: QRCodeCorrectionLevel = .medium
-    @State private var pixelSize: Int = 512
-    @State private var foregroundColor: Color = .black
-    @State private var backgroundColor: Color = .white
-
-    @State private var qrImage: NSImage?
-    @State private var generateError: String?
-
-    @State private var decodedMessages: [String] = []
-    @State private var readError: String?
-
-    private let sizeOptions = [128, 256, 512, 1024]
+    @State private var isReading = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 18) {
-            generateSection
-            Divider()
-            readSection
-        }
-        .onChange(of: text) { _, _ in regenerate() }
-        .onChange(of: correctionLevel) { _, _ in regenerate() }
-        .onChange(of: pixelSize) { _, _ in regenerate() }
-        .onChange(of: foregroundColor) { _, _ in regenerate() }
-        .onChange(of: backgroundColor) { _, _ in regenerate() }
-    }
-
-    // MARK: - 生成区
-
-    private var generateSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            ToolSectionTitle("生成二维码")
-
-            MonospaceTextEditor(placeholder: "输入要生成二维码的文本或 URL", text: $text, minHeight: 90)
-
-            HStack(spacing: 8) {
-                PasteButton(text: $text)
-                CopyButton(text: text)
-                Button("Clear") { text = "" }
-                Spacer()
-            }
-
-            HStack(spacing: 16) {
-                Picker("纠错级别", selection: $correctionLevel) {
-                    ForEach(QRCodeCorrectionLevel.allCases) { level in
-                        Text("纠错 \(level.title)").tag(level)
-                    }
-                }
-                .frame(maxWidth: 220)
-
-                Picker("尺寸", selection: $pixelSize) {
-                    ForEach(sizeOptions, id: \.self) { size in
-                        Text("\(size) × \(size)").tag(size)
-                    }
-                }
-                .frame(maxWidth: 220)
-            }
-
-            HStack(spacing: 16) {
-                ColorPicker("前景色", selection: $foregroundColor, supportsOpacity: false)
-                ColorPicker("背景色", selection: $backgroundColor, supportsOpacity: false)
-            }
-
-            if let generateError {
-                ErrorBanner(message: generateError)
-            }
-
-            if let qrImage {
-                VStack(alignment: .leading, spacing: 8) {
-                    Image(nsImage: qrImage)
-                        .interpolation(.none)
-                        .resizable()
-                        .aspectRatio(contentMode: .fit)
-                        .frame(maxWidth: 280, minHeight: 240)
-                        .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color.secondary.opacity(0.25)))
-
-                    HStack(spacing: 8) {
-                        Button("Copy Image") { copyGeneratedImage() }
-                        Text("\(Int(qrImage.size.width)) × \(Int(qrImage.size.height)) px")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                }
-            } else if generateError == nil {
-                Text("输入文本后自动生成二维码")
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
+        VStack(alignment: .leading, spacing: Theme.Spacing.regular) {
+            ModePicker("操作", selection: $isReading, options: [(false, "生成"), (true, "识别")])
+            // 两页都保留，切换时不丢内容。
+            ZStack(alignment: .top) {
+                QRCodeGenerator().opacity(isReading ? 0 : 1).disabled(isReading).accessibilityHidden(isReading)
+                QRCodeReader().opacity(isReading ? 1 : 0).disabled(!isReading).accessibilityHidden(!isReading)
             }
         }
     }
+}
 
-    // MARK: - 读取区
+private struct QRCodeGenerator: View {
+    private struct Request: Equatable {
+        var text = ""
+        var level = QRCodeCorrectionLevel.medium
+        var pixels = 512
+        var foreground = Color.black
+        var background = Color.white
+    }
 
-    private var readSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            ToolSectionTitle("读取二维码")
+    @State private var request = Request()
+    @State private var image: NSImage?
+    @State private var errorMessage: String?
 
-            HStack(spacing: 8) {
-                Button {
-                    readFromClipboard()
-                } label: {
-                    Label("从剪贴板图片读取", systemImage: "doc.on.clipboard")
-                }
-
-                Button {
-                    readFromFile()
-                } label: {
-                    Label("选择图片文件...", systemImage: "folder")
-                }
-
-                Spacer()
-
-                if !decodedMessages.isEmpty {
-                    Button("Clear") {
-                        decodedMessages = []
-                        readError = nil
+    var body: some View {
+        VStack(alignment: .leading, spacing: Theme.Spacing.regular) {
+            OptionBar {
+                OptionField("纠错级别") {
+                    Picker("纠错级别", selection: $request.level) {
+                        ForEach(QRCodeCorrectionLevel.allCases) { Text($0.title).tag($0) }
                     }
                 }
-            }
-
-            if let readError {
-                ErrorBanner(message: readError)
-            }
-
-            if decodedMessages.isEmpty {
-                if readError == nil {
-                    Text("支持 PNG、JPEG、TIFF 等常见图片格式")
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
+                OptionField("尺寸") {
+                    Picker("尺寸", selection: $request.pixels) {
+                        ForEach([128, 256, 512, 1024], id: \.self) { Text("\($0) × \($0)").tag($0) }
+                    }
                 }
-            } else {
-                ForEach(Array(decodedMessages.enumerated()), id: \.offset) { index, message in
-                    VStack(alignment: .leading, spacing: 4) {
-                        HStack {
-                            Text(decodedMessages.count > 1 ? "结果 \(index + 1)" : "结果")
-                                .font(.subheadline)
-                                .foregroundStyle(.secondary)
-                            Spacer()
-                            CopyButton(text: message)
+                OptionField("前景色") { ColorPicker("前景色", selection: $request.foreground, supportsOpacity: false) }
+                OptionField("背景色") { ColorPicker("背景色", selection: $request.background, supportsOpacity: false) }
+            }
+            if let errorMessage { ErrorBanner(message: errorMessage) }
+            ToolSplit {
+                CodeInput("内容", text: $request.text, placeholder: "输入文本或 URL")
+                Panel("二维码", caption: image.map { "\(Int($0.size.width)) × \(Int($0.size.height)) px" }) {
+                    Group {
+                        if let image {
+                            Image(nsImage: image)
+                                .interpolation(.none)
+                                .resizable()
+                                .scaledToFit()
+                                .frame(maxWidth: 360, maxHeight: 360)
+                                .padding(Theme.Spacing.page)
+                                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                                .draggable(Image(nsImage: image))
+                        } else {
+                            EmptyHint("输入内容后自动生成", systemImage: "qrcode")
                         }
-                        OutputBox(text: message, minHeight: 48)
                     }
+                    .frame(minHeight: Theme.panelMinHeight, idealHeight: 320)
+                } accessory: {
+                    Button(action: copyImage) { Label("复制图片", systemImage: "doc.on.doc") }
+                        .buttonStyle(.panel)
+                        .disabled(image == nil)
+                    Button(action: saveImage) { Label("存储为 PNG", systemImage: "square.and.arrow.down") }
+                        .buttonStyle(.panel)
+                        .disabled(image == nil)
                 }
             }
         }
+        .onChange(of: request) { regenerate() }
     }
-
-    // MARK: - 动作
 
     private func regenerate() {
-        generateError = nil
-        if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            qrImage = nil
+        errorMessage = nil
+        guard !request.text.allSatisfy(\.isWhitespace) else {
+            image = nil
             return
         }
-        let options = QRCodeOptions(
-            correctionLevel: correctionLevel,
-            size: CGFloat(pixelSize),
-            foregroundColor: nsColor(from: foregroundColor, fallback: .black),
-            backgroundColor: nsColor(from: backgroundColor, fallback: .white)
-        )
         do {
-            qrImage = try QRCodeLogic.generate(text, options: options)
+            image = try QRCodeLogic.generate(request.text, options: QRCodeOptions(
+                correctionLevel: request.level,
+                size: CGFloat(request.pixels),
+                foregroundColor: NSColor(request.foreground).usingColorSpace(.deviceRGB) ?? .black,
+                backgroundColor: NSColor(request.background).usingColorSpace(.deviceRGB) ?? .white
+            ))
         } catch {
-            qrImage = nil
-            generateError = error.localizedDescription
+            image = nil
+            errorMessage = error.localizedDescription
         }
     }
 
-    private func nsColor(from color: Color, fallback: NSColor) -> NSColor {
-        NSColor(color).usingColorSpace(.deviceRGB) ?? fallback
-    }
-
-    private func copyGeneratedImage() {
-        guard let qrImage else { return }
+    private func copyImage() {
+        guard let image else { return }
         NSPasteboard.general.clearContents()
-        NSPasteboard.general.writeObjects([qrImage])
+        NSPasteboard.general.writeObjects([image])
     }
 
-    private func readFromClipboard() {
-        readError = nil
-        decodedMessages = []
-        let pasteboard = NSPasteboard.general
-        guard let image = NSImage(pasteboard: pasteboard) else {
-            readError = "剪贴板中没有图片"
+    private func saveImage() {
+        guard let data = image?.tiffRepresentation.flatMap(NSBitmapImageRep.init(data:))?
+            .representation(using: .png, properties: [:]) else {
+            errorMessage = "无法生成 PNG 数据"
             return
         }
-        decode(image)
-    }
-
-    private func readFromFile() {
-        readError = nil
-        decodedMessages = []
-        let panel = NSOpenPanel()
-        panel.title = "选择包含二维码的图片"
-        panel.allowedContentTypes = [.image]
-        panel.allowsMultipleSelection = false
-        panel.canChooseDirectories = false
-        panel.canChooseFiles = true
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [.png]
+        panel.nameFieldStringValue = "二维码.png"
         guard panel.runModal() == .OK, let url = panel.url else { return }
-        guard let image = NSImage(contentsOf: url) else {
-            readError = "无法读取所选图片文件"
-            return
+        do {
+            try data.write(to: url)
+        } catch {
+            errorMessage = "存储失败：\(error.localizedDescription)"
         }
-        decode(image)
     }
+}
 
-    private func decode(_ image: NSImage) {
-        let messages = QRCodeLogic.read(from: image)
-        if messages.isEmpty {
-            readError = "未从图片中识别到二维码"
-        } else {
-            decodedMessages = messages
+private struct QRCodeReader: View {
+    @State private var image: NSImage?
+    @State private var caption: String?
+    @State private var messages: [String] = []
+    @State private var errorMessage: String?
+
+    var body: some View {
+        ToolSplit {
+            ImageSource(title: "图片", image: image, caption: caption) { image, name in
+                self.image = image
+                caption = name
+                messages = QRCodeLogic.read(from: image)
+                errorMessage = messages.isEmpty ? "未从图片中识别到二维码" : nil
+            } onError: { errorMessage = $0 }
+            CodeOutput(
+                messages.count > 1 ? "识别结果（\(messages.count) 个）" : "识别结果",
+                text: messages.joined(separator: "\n"),
+                placeholder: "识别到的内容会显示在这里",
+                error: errorMessage
+            )
         }
     }
 }

@@ -14,49 +14,34 @@ enum CSV2JSONTool {
 }
 
 struct CSV2JSONView: View {
-    @State private var delimiter = ","
-    @State private var hasHeader = true
-    @State private var inferTypes = false
-    @State private var prettyPrinted = true
+    @State private var options = CSV2JSONLogic.Options(
+        delimiter: ",",
+        hasHeader: true,
+        inferTypes: false,
+        prettyPrinted: true
+    )
 
     var body: some View {
         TextConversionView(
-            inputTitle: "CSV 输入",
-            inputPlaceholder: "粘贴 CSV 文本，例如 name,age\nAlice,30\nBob,25",
-            outputTitle: "JSON 输出",
-            outputPlaceholder: "转换结果",
-            copyTitle: "Copy JSON"
-        ) { input in
-            try CSV2JSONLogic.convert(
-                input,
-                options: CSV2JSONLogic.Options(
-                    delimiter: delimiter,
-                    hasHeader: hasHeader,
-                    inferTypes: inferTypes,
-                    prettyPrinted: prettyPrinted
-                )
-            )
+            inputTitle: "CSV",
+            inputPlaceholder: "name,age\nAlice,30\nBob,25",
+            outputTitle: "JSON",
+            settings: options
+        ) { input, options in
+            try CSV2JSONLogic.convert(input, options: options)
         } options: {
-            HStack(spacing: 16) {
-                Picker("分隔符", selection: $delimiter) {
+            OptionField("分隔符") {
+                Picker("分隔符", selection: $options.delimiter) {
                     Text("逗号 (,)").tag(",")
                     Text("分号 (;)").tag(";")
                     Text("制表符 (Tab)").tag("\t")
                     Text("竖线 (|)").tag("|")
                 }
-                .frame(maxWidth: 220)
-
-                Toggle("首行作为表头", isOn: $hasHeader)
-                    .toggleStyle(.checkbox)
-
-                Toggle("推断类型", isOn: $inferTypes)
-                    .toggleStyle(.checkbox)
-                    .help("把 true/false、null 与合法 JSON 数字转换为对应 JSON 类型")
-
-                Toggle("美化输出", isOn: $prettyPrinted)
-                    .toggleStyle(.checkbox)
             }
-            .font(.callout)
+            Toggle("首行作为表头", isOn: $options.hasHeader)
+            Toggle("推断类型", isOn: $options.inferTypes)
+                .help("把 true/false、null 与合法 JSON 数字转换为对应 JSON 类型")
+            Toggle("美化输出", isOn: $options.prettyPrinted)
         }
     }
 }

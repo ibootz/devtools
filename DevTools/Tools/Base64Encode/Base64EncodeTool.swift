@@ -14,84 +14,35 @@ enum Base64EncodeTool {
 }
 
 struct Base64EncodeView: View {
-    private enum Direction: String, CaseIterable, Identifiable {
-        case encode
-        case decode
-
-        var id: String { rawValue }
-        var title: String { self == .encode ? "Encode" : "Decode" }
+    private struct Settings: Equatable {
+        var isEncoding = true
+        var options = Base64EncodeOptions(variant: .standard, includePadding: true, wrapAt76: false)
     }
 
-    @State private var direction: Direction = .encode
-    @State private var input: String = ""
-    @State private var variant: Base64EncodeVariant = .standard
-    @State private var includePadding: Bool = true
-    @State private var wrapAt76: Bool = false
-
-    private var evaluation: (text: String, error: String?) {
-        switch direction {
-        case .encode:
-            let options = Base64EncodeOptions(
-                variant: variant,
-                includePadding: includePadding,
-                wrapAt76: wrapAt76
-            )
-            return (Base64EncodeLogic.encode(input, options: options), nil)
-        case .decode:
-            do {
-                return (try Base64EncodeLogic.decode(input), nil)
-            } catch {
-                return ("", error.localizedDescription)
-            }
-        }
-    }
+    @State private var settings = Settings()
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Picker("方向", selection: $direction) {
-                ForEach(Direction.allCases) { direction in
-                    Text(direction.title).tag(direction)
-                }
-            }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            .frame(maxWidth: 280)
-
-            HStack {
-                ToolSectionTitle("Input")
-                Spacer()
-                PasteButton(text: $input)
-                Button("Clear") { input = "" }
-            }
-            MonospaceTextEditor(placeholder: "输入要编码或解码的文本", text: $input, minHeight: 150)
-
-            if direction == .encode {
-                ToolSectionTitle("Options")
-                HStack(spacing: 16) {
-                    Picker("字母表", selection: $variant) {
-                        ForEach(Base64EncodeVariant.allCases) { variant in
-                            Text(variant.title).tag(variant)
-                        }
+        TextConversionView(
+            inputPlaceholder: settings.isEncoding
+                ? "输入要编码的文本"
+                : "SGVsbG8sIFdvcmxkIQ==",
+            settings: settings,
+            skipsBlank: false
+        ) { input, settings in
+            settings.isEncoding
+                ? Base64EncodeLogic.encode(input, options: settings.options)
+                : try Base64EncodeLogic.decode(input)
+        } options: {
+            ModePicker("方向", selection: $settings.isEncoding, options: [(true, "编码"), (false, "解码")])
+            if settings.isEncoding {
+                OptionField("字母表") {
+                    Picker("字母表", selection: $settings.options.variant) {
+                        ForEach(Base64EncodeVariant.allCases) { Text($0.title).tag($0) }
                     }
-                    .frame(maxWidth: 240)
-
-                    Toggle("包含填充 (=)", isOn: $includePadding)
-                    Toggle("每 76 字符换行", isOn: $wrapAt76)
-                    Spacer()
                 }
-                .font(.callout)
+                Toggle("包含填充 (=)", isOn: $settings.options.includePadding)
+                Toggle("每 76 字符换行", isOn: $settings.options.wrapAt76)
             }
-
-            if let error = evaluation.error {
-                ErrorBanner(message: error)
-            }
-
-            HStack {
-                ToolSectionTitle("Output")
-                Spacer()
-                CopyButton(text: evaluation.text)
-            }
-            OutputBox(text: evaluation.text, minHeight: 150, placeholder: "结果")
         }
     }
 }

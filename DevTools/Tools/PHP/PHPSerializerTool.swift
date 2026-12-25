@@ -14,30 +14,19 @@ enum PHPSerializerTool {
 }
 
 struct PHPSerializerView: View {
-    @State private var objectsAsStdClass = false
+    @State private var options = PHPSerializerLogic.Options(objectsAsStdClass: false)
 
     var body: some View {
         TextConversionView(
-            inputTitle: "JSON 输入",
-            inputPlaceholder: "粘贴 JSON，例如 {\"name\":\"张三\",\"age\":30,\"tags\":[\"a\",\"b\"]}",
-            outputTitle: "PHP serialize 输出",
-            outputPlaceholder: "序列化结果",
-            copyTitle: "Copy Serialized"
-        ) { input in
-            try PHPSerializerLogic.serialize(
-                input,
-                options: PHPSerializerLogic.Options(objectsAsStdClass: objectsAsStdClass)
-            )
+            inputTitle: "JSON",
+            inputPlaceholder: "{\"name\":\"张三\",\"age\":30,\"tags\":[\"a\",\"b\"]}",
+            outputTitle: "serialize 字符串",
+            settings: options
+        ) { input, options in
+            try PHPSerializerLogic.serialize(input, options: options)
         } options: {
-            HStack(spacing: 16) {
-                Toggle("JSON 对象序列化为 stdClass（O: 格式）", isOn: $objectsAsStdClass)
-                    .toggleStyle(.checkbox)
-            }
-            .font(.callout)
-
-            Text("数组输出 a:<个数>:{...}；字符串长度按 UTF-8 字节数计算。")
-                .font(.caption)
-                .foregroundStyle(.secondary)
+            Toggle("JSON 对象序列化为 stdClass（O: 格式）", isOn: $options.objectsAsStdClass)
+            HintText("字符串长度按 UTF-8 字节数计算")
         }
     }
 }

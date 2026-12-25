@@ -17,7 +17,6 @@ struct HTMLView: View {
     var body: some View {
         FormatterToolView(
             inputPlaceholder: "粘贴 HTML 源码…",
-            outputPlaceholder: "格式化后的 HTML 输出",
             beautify: { input, options in try HTMLLogic.beautify(input, options: options) },
             minify: { input in try HTMLLogic.minify(input) }
         )

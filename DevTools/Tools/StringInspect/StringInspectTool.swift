@@ -15,146 +15,101 @@ enum StringInspectTool {
 }
 
 struct StringInspectView: View {
+    private struct Report: Sendable {
+        let stats: StringInspectStats
+        let transformations: StringTransformations?
+        let codePoints: [CodePointInfo]
+    }
+
+    nonisolated private static let codePointDisplayLimit = 500
+
     @State private var input = ""
-
-    private static let codePointDisplayLimit = 500
-
-    private var stats: StringInspectStats {
-        StringInspectLogic.stats(of: input)
-    }
-
-    private var transformations: StringTransformations? {
-        try? StringInspectLogic.transformations(of: input)
-    }
-
-    private var codePoints: [CodePointInfo] {
-        StringInspectLogic.codePoints(of: input)
-    }
-
-    private var visibleCodePoints: [CodePointInfo] {
-        Array(codePoints.prefix(Self.codePointDisplayLimit))
-    }
+    @State private var report = BackgroundValue<Report?>(nil)
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 18) {
-            ToolSectionTitle("Input")
-            MonospaceTextEditor(placeholder: "输入或粘贴文本...", text: $input, minHeight: 130)
-
-            HStack(spacing: 8) {
-                PasteButton(text: $input)
-                Button("Clear") { input = "" }
-            }
-
-            if input.isEmpty {
-                Text("输入文本后实时统计字符、字节、词数、行数、句子数与 Unicode 码点。")
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-            } else {
-                statsSection
-                Divider()
-                transformSection
-                Divider()
-                codePointSection
-            }
-        }
-    }
-
-    // MARK: - 统计
-
-    private var statsSection: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            ToolSectionTitle("Stats")
-            Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 6) {
-                statRow("Characters", stats.characterCount)
-                statRow("UTF-8 Bytes", stats.utf8ByteCount)
-                statRow("UTF-16 Code Units", stats.utf16CodeUnitCount)
-                statRow("Unicode Code Points", stats.unicodeScalarCount)
-                statRow("Words", stats.wordCount)
-                statRow("Lines", stats.lineCount)
-                statRow("Sentences", stats.sentenceCount)
-            }
-            .textSelection(.enabled)
-        }
-    }
-
-    private func statRow(_ label: String, _ value: Int) -> some View {
-        GridRow(alignment: .firstTextBaseline) {
-            Text(label)
-                .foregroundStyle(.secondary)
-                .gridColumnAlignment(.trailing)
-            Text(String(value))
-                .font(.system(.body, design: .monospaced))
-        }
-    }
-
-    // MARK: - 文本变换
-
-    private var transformSection: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            ToolSectionTitle("Transformations")
-            if let transformations {
-                Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 8) {
-                    transformRow("Reversed", transformations.reversed)
-                    transformRow("Uppercase", transformations.uppercased)
-                    transformRow("Lowercase", transformations.lowercased)
-                    transformRow("URL Encoded", transformations.urlEncoded)
-                    transformRow("Base64", transformations.base64)
+        ToolSplit {
+            CodeInput("文本", text: $input, placeholder: "输入或粘贴文本")
+            VStack(spacing: Theme.Spacing.regular) {
+                ResultPanel(
+                    title: "统计",
+                    items: report.value.map { Self.items(of: $0.stats) } ?? [],
+                    emptyText: "输入文本后实时统计字符、字节、词数、行数与 Unicode 码点",
+                    emptyImage: "textformat.123"
+                )
+                if let report = report.value {
+                    if let transformations = report.transformations {
+                        ResultPanel(title: "变换", items: Self.items(of: transformations))
+                    }
+                    codePointPanel(report)
                 }
-            } else {
-                ErrorBanner(message: StringInspectError.encodingFailed.localizedDescription)
+            }
+        }
+        .onChange(of: input) {
+            report.update(size: input.utf8.count) { [input] in
+                guard !input.isEmpty else { return nil }
+                return Report(
+                    stats: StringInspectLogic.stats(of: input),
+                    transformations: try? StringInspectLogic.transformations(of: input),
+                    codePoints: Self.leadingCodePoints(of: input)
+                )
             }
         }
     }
 
-    private func transformRow(_ label: String, _ value: String) -> some View {
-        GridRow(alignment: .firstTextBaseline) {
-            Text(label)
-                .foregroundStyle(.secondary)
-                .gridColumnAlignment(.trailing)
-            Text(value.isEmpty ? " " : value)
-                .font(.system(.body, design: .monospaced))
-                .textSelection(.enabled)
-            CopyButton(text: value)
-        }
+    /// 只取要显示的那一段来分析，大文本不必逐个展开。
+    nonisolated private static func leadingCodePoints(of input: String) -> [CodePointInfo] {
+        var head = String.UnicodeScalarView()
+        head.append(contentsOf: input.unicodeScalars.prefix(codePointDisplayLimit))
+        return StringInspectLogic.codePoints(of: String(head))
     }
 
-    // MARK: - 码点列表
+    private static func items(of stats: StringInspectStats) -> [ResultItem] {
+        [
+            ResultItem("字符", String(stats.characterCount)),
+            ResultItem("UTF-8 字节", String(stats.utf8ByteCount)),
+            ResultItem("UTF-16 码元", String(stats.utf16CodeUnitCount)),
+            ResultItem("Unicode 码点", String(stats.unicodeScalarCount)),
+            ResultItem("词", String(stats.wordCount)),
+            ResultItem("行", String(stats.lineCount)),
+            ResultItem("句子", String(stats.sentenceCount)),
+        ]
+    }
 
-    private var codePointSection: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            ToolSectionTitle("Code Points (\(codePoints.count))")
+    private static func items(of value: StringTransformations) -> [ResultItem] {
+        [
+            ResultItem("反转", value.reversed),
+            ResultItem("大写", value.uppercased),
+            ResultItem("小写", value.lowercased),
+            ResultItem("URL 编码", value.urlEncoded),
+            ResultItem("Base64", value.base64),
+        ]
+    }
+
+    private func codePointPanel(_ report: Report) -> some View {
+        let total = report.stats.unicodeScalarCount
+        let isTruncated = total > Self.codePointDisplayLimit
+        return Panel("码点", caption: isTruncated ? "仅显示前 \(Self.codePointDisplayLimit) 个，共 \(total) 个" : "\(total) 个") {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 4) {
-                    ForEach(visibleCodePoints) { item in
-                        HStack(alignment: .firstTextBaseline, spacing: 12) {
-                            Text(String(format: "%4d", item.index))
-                                .foregroundStyle(.secondary)
-                            Text(item.unicode)
-                                .frame(width: 84, alignment: .leading)
-                            Text("'\(visibleCharacter(item.character))'")
-                                .frame(minWidth: 36, alignment: .leading)
-                            Text("UTF-8: \(item.utf8Hex)")
-                                .foregroundStyle(.secondary)
+                    ForEach(report.codePoints) { item in
+                        HStack(spacing: Theme.Spacing.regular) {
+                            Text(String(item.index)).foregroundStyle(.tertiary).frame(width: 32, alignment: .trailing)
+                            Text(Self.visible(item.character)).frame(width: 28)
+                            Text(item.unicode).frame(width: 74, alignment: .leading)
+                            Text(item.utf8Hex).foregroundStyle(.secondary)
                         }
-                        .font(.system(.caption, design: .monospaced))
-                        .textSelection(.enabled)
-                    }
-                    if codePoints.count > Self.codePointDisplayLimit {
-                        Text("… 仅显示前 \(Self.codePointDisplayLimit) 个，共 \(codePoints.count) 个")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
+                        .font(.system(size: 11.5, design: .monospaced))
                     }
                 }
+                .textSelection(.enabled)
+                .padding(Theme.Spacing.small)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(8)
             }
-            .frame(minHeight: 140, maxHeight: 240)
-            .background(Color(nsColor: .textBackgroundColor))
-            .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color.secondary.opacity(0.25)))
+            .frame(minHeight: 140, idealHeight: 200)
         }
     }
 
-    private func visibleCharacter(_ text: String) -> String {
+    private static func visible(_ text: String) -> String {
         switch text {
         case "\n": return "⏎"
         case "\r": return "␍"

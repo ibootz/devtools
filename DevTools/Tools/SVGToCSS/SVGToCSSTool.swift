@@ -14,49 +14,30 @@ enum SVGToCSSTool {
 }
 
 struct SVGToCSSView: View {
-    @State private var encoding: SVGToCSSOptions.Encoding = .urlEncoded
-    @State private var includeRepeat = true
-    @State private var includeSize = true
-    @State private var selector = ""
-
-    private var options: SVGToCSSOptions {
-        SVGToCSSOptions(
-            encoding: encoding,
-            includeBackgroundRepeat: includeRepeat,
-            includeBackgroundSize: includeSize,
-            selector: selector
-        )
-    }
+    @State private var options = SVGToCSSOptions(
+        encoding: .urlEncoded,
+        includeBackgroundRepeat: true,
+        includeBackgroundSize: true,
+        selector: ""
+    )
 
     var body: some View {
         TextConversionView(
-            inputTitle: "Input SVG",
+            inputTitle: "SVG",
             inputPlaceholder: "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\"><path d=\"...\"/></svg>",
-            inputMinHeight: 180,
-            outputTitle: "Output CSS",
-            outputPlaceholder: "CSS 输出",
-            outputMinHeight: 180
-        ) { input in
+            outputTitle: "CSS",
+            settings: options
+        ) { input, options in
             try SVGToCSSLogic.convert(input, options: options)
         } options: {
-            HStack(spacing: 12) {
-                Picker("编码", selection: $encoding) {
-                    ForEach(SVGToCSSOptions.Encoding.allCases) { item in
-                        Text(item.title).tag(item)
-                    }
-                }
-                .pickerStyle(.segmented)
-                .frame(maxWidth: 220)
-
-                Toggle("background-repeat", isOn: $includeRepeat)
-                    .toggleStyle(.checkbox)
-                Toggle("background-size", isOn: $includeSize)
-                    .toggleStyle(.checkbox)
+            ModePicker("编码", selection: $options.encoding, options: SVGToCSSOptions.Encoding.allCases.map { ($0, $0.title) })
+            Toggle("background-repeat", isOn: $options.includeBackgroundRepeat)
+            Toggle("background-size", isOn: $options.includeBackgroundSize)
+            OptionField("CSS 选择器") {
+                TextField("可选，如 .icon", text: $options.selector)
+                    .textFieldStyle(.roundedBorder)
+                    .frame(width: 160)
             }
-
-            TextField("CSS 选择器（可选，如 .icon）", text: $selector)
-                .textFieldStyle(.roundedBorder)
-                .font(.system(.body, design: .monospaced))
         }
     }
 }

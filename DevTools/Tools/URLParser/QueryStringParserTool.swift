@@ -15,100 +15,67 @@ enum QueryStringParserTool {
 
 struct QueryStringParserView: View {
     @State private var input = ""
-    @State private var decode = true
-    @State private var plusAsSpace = true
+    @State private var options = QueryStringParserLogic.Options(decode: true, plusAsSpace: true)
 
-    private var state: (parsed: QueryStringParserLogic.ParsedURL?, json: String, error: String?) {
-        guard !input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            return (nil, "", nil)
-        }
+    private func evaluate() -> (parsed: QueryStringParserLogic.ParsedURL?, error: String?) {
+        guard !input.allSatisfy(\.isWhitespace) else { return (nil, nil) }
         do {
-            let parsed = try QueryStringParserLogic.parse(
-                input,
-                options: QueryStringParserLogic.Options(decode: decode, plusAsSpace: plusAsSpace)
-            )
-            let json = QueryStringParserLogic.json(parsed, prettyPrinted: true)
-            return (parsed, json, nil)
+            return (try QueryStringParserLogic.parse(input, options: options), nil)
         } catch {
-            return (nil, "", error.localizedDescription)
+            return (nil, error.localizedDescription)
         }
     }
 
     var body: some View {
-        let current = state
-        VStack(alignment: .leading, spacing: 12) {
-            ToolSectionTitle("URL 输入")
-            MonospaceTextEditor(
-                placeholder: "粘贴 URL，例如 https://user:pass@example.com:8080/path?name=张三&tag=a&tag=b#section",
+        let result = evaluate()
+        VStack(alignment: .leading, spacing: Theme.Spacing.regular) {
+            CodeInput(
+                "URL",
                 text: $input,
-                minHeight: 100
+                placeholder: "https://user:pass@example.com:8080/path?name=张三&tag=a&tag=b#section",
+                minHeight: 80
             )
-
-            HStack(spacing: 8) {
-                PasteButton(text: $input)
-                Button("Clear") { input = "" }
-                Spacer()
-                CopyButton(text: current.json, title: "Copy JSON")
+            .frame(height: 130)
+            OptionBar {
+                Toggle("解码百分号编码", isOn: $options.decode)
+                Toggle("解码时 + 视为空格", isOn: $options.plusAsSpace)
+                    .disabled(!options.decode)
             }
-
-            HStack(spacing: 16) {
-                Toggle("解码百分号编码", isOn: $decode)
-                    .toggleStyle(.checkbox)
-
-                Toggle("解码时 + 视为空格", isOn: $plusAsSpace)
-                    .toggleStyle(.checkbox)
-                    .disabled(!decode)
-            }
-            .font(.callout)
-
-            if let error = current.error {
-                ErrorBanner(message: error)
-            }
-
-            if let parsed = current.parsed {
-                ToolSectionTitle("解析结果")
-                Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 6) {
-                    row("协议 (scheme)", parsed.scheme ?? "—")
-                    row("用户名 (username)", parsed.username ?? "—")
-                    row("密码 (password)", parsed.password ?? "—")
-                    row("主机 (host)", parsed.host ?? "—")
-                    row("端口 (port)", parsed.port.map { String($0) } ?? "—")
-                    row("路径 (path)", parsed.path.isEmpty ? "—" : parsed.path)
-                    row("片段 (fragment)", parsed.fragment ?? "—")
-                    row("查询参数数量", "\(parsed.queryItems.count)")
-                }
-                .textSelection(.enabled)
-
-                if !parsed.queryItems.isEmpty {
-                    ToolSectionTitle("查询参数")
-                    Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 4) {
-                        ForEach(Array(parsed.queryItems.enumerated()), id: \.offset) { _, item in
-                            GridRow(alignment: .firstTextBaseline) {
-                                Text(item.name.isEmpty ? "(空)" : item.name)
-                                    .font(.system(.body, design: .monospaced))
-                                    .foregroundStyle(.secondary)
-                                    .gridColumnAlignment(.trailing)
-                                Text(item.value.isEmpty ? "(空)" : item.value)
-                                    .font(.system(.body, design: .monospaced))
-                                    .textSelection(.enabled)
-                            }
-                        }
+            ToolSplit {
+                VStack(spacing: Theme.Spacing.regular) {
+                    ResultPanel(
+                        title: "URL 组成",
+                        items: result.parsed.map(Self.components) ?? [],
+                        labelWidth: 80,
+                        emptyText: "粘贴 URL 或查询字符串，拆出各组成部分与参数",
+                        emptyImage: "link",
+                        error: result.error
+                    )
+                    if let items = result.parsed?.queryItems, !items.isEmpty {
+                        ResultPanel(
+                            title: "查询参数（\(items.count)）",
+                            items: items.map { ResultItem($0.name.isEmpty ? "(空)" : $0.name, $0.value) }
+                        )
                     }
                 }
-
-                ToolSectionTitle("结构化输出 (JSON)")
-                OutputBox(text: current.json, minHeight: 160, placeholder: "解析结果")
+                CodeOutput(
+                    "JSON",
+                    text: result.parsed.map { QueryStringParserLogic.json($0, prettyPrinted: true) } ?? "",
+                    placeholder: "结构化结果"
+                )
             }
         }
     }
 
-    private func row(_ label: String, _ value: String) -> some View {
-        GridRow(alignment: .firstTextBaseline) {
-            Text(label)
-                .foregroundStyle(.secondary)
-                .gridColumnAlignment(.trailing)
-            Text(value)
-                .font(.system(.body, design: .monospaced))
-        }
+    private static func components(of url: QueryStringParserLogic.ParsedURL) -> [ResultItem] {
+        [
+            ResultItem("协议", url.scheme ?? ""),
+            ResultItem("用户名", url.username ?? ""),
+            ResultItem("密码", url.password ?? ""),
+            ResultItem("主机", url.host ?? ""),
+            ResultItem("端口", url.port.map { String($0) } ?? ""),
+            ResultItem("路径", url.path),
+            ResultItem("片段", url.fragment ?? ""),
+        ]
     }
 }

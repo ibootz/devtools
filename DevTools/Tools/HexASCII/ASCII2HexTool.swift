@@ -14,56 +14,28 @@ enum ASCII2HexTool {
 }
 
 struct ASCII2HexView: View {
-    @State private var input: String = ""
-    @State private var separator: ASCII2HexSeparator = .space
-    @State private var letterCase: ASCII2HexCase = .uppercase
-
-    private var outputText: String {
-        ASCII2HexLogic.encode(
-            input,
-            options: ASCII2HexOptions(separator: separator, letterCase: letterCase)
-        )
-    }
+    @State private var options = ASCII2HexOptions(separator: .space, letterCase: .uppercase)
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            HStack {
-                ToolSectionTitle("Text Input")
-                Spacer()
-                PasteButton(text: $input)
-                Button("Clear") { input = "" }
-            }
-            MonospaceTextEditor(
-                placeholder: "输入文本（按 UTF-8 字节转换为十六进制）",
-                text: $input,
-                minHeight: 140
-            )
-
-            ToolSectionTitle("Options")
-            HStack(spacing: 16) {
-                Picker("分隔符", selection: $separator) {
-                    ForEach(ASCII2HexSeparator.allCases) { item in
-                        Text(item.title).tag(item)
-                    }
+        TextConversionView(
+            inputTitle: "文本",
+            inputPlaceholder: "输入文本，按 UTF-8 字节转换为十六进制",
+            outputTitle: "十六进制",
+            settings: options,
+            skipsBlank: false
+        ) { input, options in
+            ASCII2HexLogic.encode(input, options: options)
+        } options: {
+            OptionField("分隔符") {
+                Picker("分隔符", selection: $options.separator) {
+                    ForEach(ASCII2HexSeparator.allCases) { Text($0.title).tag($0) }
                 }
-                .frame(maxWidth: 220)
-
-                Picker("大小写", selection: $letterCase) {
-                    ForEach(ASCII2HexCase.allCases) { item in
-                        Text(item.title).tag(item)
-                    }
+            }
+            OptionField("大小写") {
+                Picker("大小写", selection: $options.letterCase) {
+                    ForEach(ASCII2HexCase.allCases) { Text($0.title).tag($0) }
                 }
-                .frame(maxWidth: 200)
-
-                Spacer()
             }
-
-            HStack {
-                ToolSectionTitle("Hex Output")
-                Spacer()
-                CopyButton(text: outputText)
-            }
-            OutputBox(text: outputText, minHeight: 140, placeholder: "结果")
         }
     }
 }

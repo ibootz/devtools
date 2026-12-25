@@ -14,143 +14,72 @@ enum RandomStringGeneratorTool {
 }
 
 struct RandomStringGeneratorView: View {
-    @State private var length = 16
-    @State private var count = 1
-    @State private var useUppercase = true
-    @State private var useLowercase = true
-    @State private var useDigits = true
-    @State private var useSymbols = false
-    @State private var includeCustom = false
-    @State private var customCharacters = ""
-    @State private var excludeConfusing = false
-    @State private var requireAtLeastOne = false
+    @State private var options: RandomStringOptions = {
+        var options = RandomStringOptions()
+        options.length = 16
+        options.count = 1
+        options.categories = [.uppercase, .lowercase, .digits]
+        return options
+    }()
     @State private var seedText = ""
-
     @State private var result: RandomStringResult?
     @State private var errorMessage: String?
 
-    private var categories: Set<RandomCharacterCategory> {
-        var set: Set<RandomCharacterCategory> = []
-        if useUppercase { set.insert(.uppercase) }
-        if useLowercase { set.insert(.lowercase) }
-        if useDigits { set.insert(.digits) }
-        if useSymbols { set.insert(.symbols) }
-        return set
-    }
-
-    private var options: RandomStringOptions {
-        var options = RandomStringOptions()
-        options.length = length
-        options.count = count
-        options.categories = categories
-        options.includeCustomCharacters = includeCustom
-        options.customCharacters = customCharacters
-        options.excludeConfusingCharacters = excludeConfusing
-        options.requireAtLeastOnePerCategory = requireAtLeastOne
-        options.seed = UInt64(seedText.trimmingCharacters(in: .whitespacesAndNewlines))
-        return options
-    }
-
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            ToolSectionTitle("选项")
-
-            HStack(spacing: 16) {
-                Stepper("长度：\(length)", value: $length, in: 1...256)
-                Stepper("数量：\(count)", value: $count, in: 1...100)
-            }
-
-            HStack(spacing: 16) {
-                Toggle("大写字母 (A-Z)", isOn: $useUppercase)
-                Toggle("小写字母 (a-z)", isOn: $useLowercase)
-                Toggle("数字 (0-9)", isOn: $useDigits)
-                Toggle("符号", isOn: $useSymbols)
-            }
-            .toggleStyle(.checkbox)
-
-            HStack(spacing: 16) {
-                Toggle("排除易混淆字符 (0 O o 1 l I |)", isOn: $excludeConfusing)
-                Toggle("每类至少一个", isOn: $requireAtLeastOne)
-            }
-            .toggleStyle(.checkbox)
-
-            VStack(alignment: .leading, spacing: 6) {
-                Toggle("使用自定义字符集", isOn: $includeCustom)
-                    .toggleStyle(.checkbox)
-                if includeCustom {
-                    TextField("输入自定义字符（重复字符会自动去重）", text: $customCharacters)
+        VStack(alignment: .leading, spacing: Theme.Spacing.regular) {
+            OptionBar {
+                NumberField("长度", value: $options.length, range: 1...256)
+                NumberField("数量", value: $options.count, range: 1...100)
+                Toggle("大写 A-Z", isOn: includes(.uppercase))
+                Toggle("小写 a-z", isOn: includes(.lowercase))
+                Toggle("数字 0-9", isOn: includes(.digits))
+                Toggle("符号", isOn: includes(.symbols))
+                Toggle("排除易混淆字符 (0 O o 1 l I |)", isOn: $options.excludeConfusingCharacters)
+                Toggle("每类至少一个", isOn: $options.requireAtLeastOnePerCategory)
+                Toggle("自定义字符集", isOn: $options.includeCustomCharacters)
+                if options.includeCustomCharacters {
+                    TextField("输入自定义字符，重复的自动去重", text: $options.customCharacters)
                         .textFieldStyle(.roundedBorder)
-                        .font(.system(.body, design: .monospaced))
+                        .font(.system(size: 12, design: .monospaced))
+                        .frame(width: 240)
                 }
-            }
-
-            HStack(spacing: 8) {
-                Text("随机种子")
-                TextField("留空则随机", text: $seedText)
-                    .textFieldStyle(.roundedBorder)
-                    .font(.system(.body, design: .monospaced))
-                    .frame(maxWidth: 240)
-                Button("换一个种子") {
-                    seedText = String(RandomStringGeneratorLogic.randomSeed())
+                OptionField("固定种子") {
+                    TextField("留空则每次随机", text: $seedText)
+                        .textFieldStyle(.roundedBorder)
+                        .font(.system(size: 12, design: .monospaced))
+                        .frame(width: 170)
                 }
-                Spacer()
-                Button("生成") { regenerate() }
+                .help("填同一个种子会得到同样的结果")
+                Button { generate() } label: { Label("重新生成", systemImage: "arrow.clockwise") }
+                    .keyboardShortcut("r")
+                    .help("重新生成（⌘R）")
             }
-
-            if let errorMessage {
-                ErrorBanner(message: errorMessage)
-            }
+            CodeOutput("结果", text: result?.strings.joined(separator: "\n") ?? "", error: errorMessage)
             if let result {
-                Text(infoText(result))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                HintText("字符池 \(result.poolSize) 个字符，每条熵约 \(result.entropyBits.formatted(.number.precision(.fractionLength(1)))) 位")
             }
-
-            HStack {
-                ToolSectionTitle("结果")
-                Spacer()
-                CopyButton(text: result?.strings.joined(separator: "\n") ?? "")
-            }
-            OutputBox(
-                text: result?.strings.joined(separator: "\n") ?? "",
-                minHeight: 140,
-                placeholder: "生成结果"
-            )
         }
-        .onAppear {
-            if seedText.isEmpty {
-                seedText = String(RandomStringGeneratorLogic.randomSeed())
-            }
-            regenerate()
-        }
-        .onChange(of: options) { _, _ in regenerate() }
-        .onChange(of: seedText) { _, _ in regenerate() }
+        .onAppear { if result == nil { generate() } }
+        .onChange(of: options) { generate() }
+        .onChange(of: seedText) { generate() }
     }
 
-    private func regenerate() {
-        let trimmed = seedText.trimmingCharacters(in: .whitespacesAndNewlines)
-        var current = options
-        if trimmed.isEmpty {
-            current.seed = nil
-        } else {
-            guard let seed = UInt64(trimmed) else {
-                result = nil
-                errorMessage = "随机种子必须是非负整数（0～\(UInt64.max)）"
-                return
-            }
-            current.seed = seed
-        }
+    private func includes(_ category: RandomCharacterCategory) -> Binding<Bool> {
+        Binding(
+            get: { options.categories.contains(category) },
+            set: { if $0 { options.categories.insert(category) } else { options.categories.remove(category) } }
+        )
+    }
+
+    private func generate() {
         do {
-            result = try RandomStringGeneratorLogic.generate(current)
+            var options = options
+            options.seed = try SeedInput.parse(seedText)
+            result = try RandomStringGeneratorLogic.generate(options)
             errorMessage = nil
         } catch {
             result = nil
-            errorMessage = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+            errorMessage = error.localizedDescription
         }
-    }
-
-    private func infoText(_ result: RandomStringResult) -> String {
-        let bits = String(format: "%.1f", result.entropyBits)
-        return "字符池 \(result.poolSize) 个字符，每条熵 ≈ \(bits) bits，共 \(count) 条"
     }
 }

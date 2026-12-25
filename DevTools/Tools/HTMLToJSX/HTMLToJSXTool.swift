@@ -14,28 +14,18 @@ enum HTMLToJSXTool {
 }
 
 struct HTMLToJSXView: View {
-    @State private var indent = "  "
+    @State private var indent = FormatterIndent.twoSpaces
 
     var body: some View {
         TextConversionView(
-            inputTitle: "Input HTML",
+            inputTitle: "HTML",
             inputPlaceholder: "<div class=\"container\" style=\"color: red\">Hello</div>",
-            inputMinHeight: 180,
-            outputTitle: "Output JSX",
-            outputPlaceholder: "JSX 输出",
-            outputMinHeight: 200
-        ) { input in
-            try HTMLToJSXLogic.convert(input, options: HTMLToJSXOptions(indent: indent))
+            outputTitle: "JSX",
+            settings: indent
+        ) { input, options in
+            try HTMLToJSXLogic.convert(input, options: HTMLToJSXOptions(indent: options.unit))
         } options: {
-            HStack(spacing: 8) {
-                Spacer()
-                Picker("缩进", selection: $indent) {
-                    Text("2 空格").tag("  ")
-                    Text("4 空格").tag("    ")
-                    Text("Tab").tag("\t")
-                }
-                .frame(maxWidth: 220)
-            }
+            IndentPicker(selection: $indent)
         }
     }
 }

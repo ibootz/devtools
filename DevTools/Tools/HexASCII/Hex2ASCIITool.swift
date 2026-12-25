@@ -14,43 +14,16 @@ enum Hex2ASCIITool {
 }
 
 struct Hex2ASCIIView: View {
-    @State private var input: String = ""
-
-    private var evaluation: (text: String, error: String?) {
-        do {
-            return (try Hex2ASCIILogic.decode(input), nil)
-        } catch {
-            return ("", error.localizedDescription)
-        }
-    }
-
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            HStack {
-                ToolSectionTitle("Hex Input")
-                Spacer()
-                PasteButton(text: $input)
-                Button("Clear") { input = "" }
-            }
-            MonospaceTextEditor(
-                placeholder: "例如：48 65 6C 6C 6F 或 0x48,0x65,0x6C,0x6C,0x6F",
-                text: $input,
-                minHeight: 140
-            )
-            Text("支持空格、逗号、换行分隔与 0x 前缀；十六进制数字总数必须为偶数。")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-
-            if let error = evaluation.error {
-                ErrorBanner(message: error)
-            }
-
-            HStack {
-                ToolSectionTitle("ASCII Output")
-                Spacer()
-                CopyButton(text: evaluation.text)
-            }
-            OutputBox(text: evaluation.text, minHeight: 140, placeholder: "结果")
+        TextConversionView(
+            inputTitle: "十六进制",
+            inputPlaceholder: "48 65 6C 6C 6F 或 0x48,0x65,0x6C,0x6C,0x6F",
+            outputTitle: "文本",
+            settings: 0
+        ) { input, _ in
+            try Hex2ASCIILogic.decode(input)
+        } options: {
+            HintText("支持空格、逗号、换行分隔与 0x 前缀；十六进制数字总数必须为偶数")
         }
     }
 }

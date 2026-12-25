@@ -1,52 +1,64 @@
 import SwiftUI
 
 struct ContentView: View {
-    @State private var searchText = ""
-    @State private var selectedToolID: Tool.ID? = ToolRegistry.shared.tools.first?.id
+    @State private var library = ToolLibrary()
+    @State private var columns: NavigationSplitViewVisibility = .all
+    @State private var searchRequest = 0
+
+    private var selectedTool: Tool? { ToolRegistry.shared.tool(withID: library.selection) }
 
     var body: some View {
-        NavigationSplitView {
-            List(selection: $selectedToolID) {
-                ForEach(ToolRegistry.shared.groupedTools(matching: searchText)) { group in
-                    Section(group.category.rawValue) {
-                        ForEach(group.tools) { tool in
-                            Label {
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(tool.name)
-                                    Text(tool.subtitle)
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                        .lineLimit(1)
-                                }
-                            } icon: {
-                                Image(systemName: tool.icon)
-                            }
-                            .tag(tool.id)
-                        }
-                    }
-                }
-            }
-            .listStyle(.sidebar)
-            .searchable(text: $searchText, placement: .sidebar, prompt: "搜索工具")
-            .navigationSplitViewColumnWidth(min: 220, ideal: 260, max: 340)
-            .overlay {
-                if ToolRegistry.shared.filteredTools(matching: searchText).isEmpty {
-                    ContentUnavailableView.search(text: searchText)
-                }
-            }
+        NavigationSplitView(columnVisibility: $columns) {
+            Sidebar(library: library, searchRequest: searchRequest)
+                .navigationSplitViewColumnWidth(min: 200, ideal: 232, max: 320)
         } detail: {
-            if let tool = ToolRegistry.shared.tool(withID: selectedToolID) {
-                // 切换工具时强制重建，避免上一个工具的输入残留。
-                ToolView(tool: tool)
-                    .id(tool.id)
-            } else {
-                ContentUnavailableView(
-                    "未选择工具",
-                    systemImage: "wrench.and.screwdriver",
-                    description: Text("从左侧列表选择一个工具")
-                )
-            }
+            detail
         }
-        .frame(minWidth: 900, minHeight: 600)
+        .frame(minWidth: 860, minHeight: 560)
+        .focusedSceneValue(\.libraryActions, LibraryActions(
+            search: {
+                columns = .all
+                searchRequest += 1
+            },
+            toggleFavorite: {
+                if let id = library.selection { library.toggleFavorite(id) }
+            }
+        ))
+    }
+
+    @ViewBuilder
+    private var detail: some View {
+        if let selectedTool {
+            ZStack {
+                // 最近用过的工具保持存活，切换不丢输入；隐藏的禁用，避免响应快捷键与焦点。
+                ForEach(library.alive.compactMap(ToolRegistry.shared.tool(withID:))) { tool in
+                    let isCurrent = tool.id == selectedTool.id
+                    ToolView(tool: tool)
+                        .opacity(isCurrent ? 1 : 0)
+                        .disabled(!isCurrent)
+                        .allowsHitTesting(isCurrent)
+                        .accessibilityHidden(!isCurrent)
+                }
+            }
+            .background(Theme.pageFill)
+            .navigationTitle(selectedTool.name)
+            .navigationSubtitle(selectedTool.subtitle)
+            .toolbar {
+                ToolbarItem(placement: .primaryAction) {
+                    let isFavorite = library.isFavorite(selectedTool.id)
+                    Button { library.toggleFavorite(selectedTool.id) } label: {
+                        Label(isFavorite ? "取消收藏" : "收藏", systemImage: isFavorite ? "star.fill" : "star")
+                            .foregroundStyle(isFavorite ? .yellow : .secondary)
+                    }
+                    .help(isFavorite ? "取消收藏（⌘D）" : "收藏到侧栏顶部（⌘D）")
+                }
+            }
+        } else {
+            ContentUnavailableView(
+                "未选择工具",
+                systemImage: "wrench.and.screwdriver",
+                description: Text("从左侧列表选择一个工具")
+            )
+        }
     }
 }

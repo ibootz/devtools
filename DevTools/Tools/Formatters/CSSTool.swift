@@ -17,7 +17,6 @@ struct CSSView: View {
     var body: some View {
         FormatterToolView(
             inputPlaceholder: "粘贴 CSS 源码…",
-            outputPlaceholder: "格式化后的 CSS 输出",
             beautify: { input, options in try CSSLogic.beautify(input, options: options) },
             minify: { input in try CSSLogic.minify(input) }
         )

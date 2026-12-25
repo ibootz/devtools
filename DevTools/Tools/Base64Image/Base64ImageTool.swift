@@ -16,280 +16,143 @@ enum Base64ImageTool {
 }
 
 struct Base64ImageView: View {
-    private enum Mode: String, CaseIterable, Identifiable {
-        case encode
-        case decode
-
-        var id: String { rawValue }
-        var title: String { self == .encode ? "图片 → Base64" : "Base64 → 图片" }
-    }
-
-    private enum OutputStyle: String, CaseIterable, Identifiable {
-        case base64
-        case dataURL
-
-        var id: String { rawValue }
-        var title: String { self == .base64 ? "Base64" : "Data URL" }
-    }
-
-    @State private var mode: Mode = .encode
-
-    // 编码状态
-    @State private var sourceImage: NSImage?
-    @State private var sourceName: String = ""
-    @State private var format: Base64ImageFormat = .png
-    @State private var jpegQuality: Double = 0.9
-    @State private var outputStyle: OutputStyle = .base64
-    @State private var encodedPayload: Base64ImagePayload?
-    @State private var encodeError: String?
-
-    // 解码状态
-    @State private var base64Input: String = ""
-    @State private var decodedResult: Base64ImageDecodeResult?
-    @State private var decodedImage: NSImage?
-    @State private var decodeError: String?
+    @State private var isDecoding = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            Picker("模式", selection: $mode) {
-                ForEach(Mode.allCases) { item in
-                    Text(item.title).tag(item)
-                }
-            }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            .frame(maxWidth: 360)
-
-            if mode == .encode {
-                encodeSection
-            } else {
-                decodeSection
+        VStack(alignment: .leading, spacing: Theme.Spacing.regular) {
+            ModePicker("方向", selection: $isDecoding, options: [(false, "图片 → Base64"), (true, "Base64 → 图片")])
+            // 两页都保留，切换时不丢内容。
+            ZStack(alignment: .top) {
+                Base64ImageEncoder().opacity(isDecoding ? 0 : 1).disabled(isDecoding).accessibilityHidden(isDecoding)
+                Base64ImageDecoder().opacity(isDecoding ? 1 : 0).disabled(!isDecoding).accessibilityHidden(!isDecoding)
             }
         }
     }
+}
 
-    // MARK: - 图片 → Base64
-
-    private var encodeSection: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 8) {
-                ToolSectionTitle("Source Image")
-                Spacer()
-                Button {
-                    pasteImageFromClipboard()
-                } label: {
-                    Label("Paste Image", systemImage: "doc.on.clipboard")
-                }
-                Button {
-                    chooseImageFile()
-                } label: {
-                    Label("Choose File...", systemImage: "folder")
-                }
-            }
-
-            if let image = sourceImage {
-                HStack(alignment: .top, spacing: 12) {
-                    Image(nsImage: image)
-                        .resizable()
-                        .scaledToFit()
-                        .frame(maxWidth: 240, maxHeight: 160)
-                        .background(Color(nsColor: .textBackgroundColor))
-                        .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color.secondary.opacity(0.25)))
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(sourceName.isEmpty ? "图片" : sourceName)
-                            .font(.callout)
-                            .lineLimit(1)
-                        Text("\(Int(image.size.width)) × \(Int(image.size.height)) px")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                    Spacer()
-                }
-            } else {
-                Text("粘贴剪贴板图片或选择文件以生成 Base64")
-                    .foregroundStyle(.secondary)
-                    .font(.callout)
-            }
-
-            HStack(spacing: 12) {
-                Picker("格式", selection: $format) {
-                    ForEach(Base64ImageFormat.allCases) { item in
-                        Text(item.title).tag(item)
-                    }
-                }
-                .frame(maxWidth: 180)
-
-                if format == .jpeg {
-                    Text("质量")
-                        .font(.callout)
-                    Slider(value: $jpegQuality, in: 0.1...1.0)
-                        .frame(maxWidth: 150)
-                    Text("\(Int(jpegQuality * 100))%")
-                        .font(.caption)
-                        .monospacedDigit()
-                        .frame(width: 40, alignment: .leading)
-                }
-
-                Spacer()
-
-                Button("Encode") { encodeImage() }
-                    .disabled(sourceImage == nil)
-            }
-
-            if let error = encodeError {
-                ErrorBanner(message: error)
-            }
-
-            if let payload = encodedPayload {
-                HStack {
-                    Picker("输出", selection: $outputStyle) {
-                        ForEach(OutputStyle.allCases) { item in
-                            Text(item.title).tag(item)
-                        }
-                    }
-                    .frame(maxWidth: 200)
-
-                    Text("\(payload.format.displayName) · \(payload.byteCount) bytes")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-
-                    Spacer()
-
-                    CopyButton(text: encodeOutputText(payload))
-                }
-                OutputBox(text: encodeOutputText(payload), minHeight: 150)
-            }
-        }
-        .onChange(of: format) { _, _ in
-            if sourceImage != nil { encodeImage() }
-        }
-        .onChange(of: jpegQuality) { _, _ in
-            if sourceImage != nil && format == .jpeg { encodeImage() }
-        }
+private struct Base64ImageEncoder: View {
+    private struct Settings: Equatable {
+        var format = Base64ImageFormat.png
+        var quality = 0.9
     }
 
-    private func encodeOutputText(_ payload: Base64ImagePayload) -> String {
-        outputStyle == .base64 ? payload.base64 : payload.dataURL
+    @State private var image: NSImage?
+    @State private var name = ""
+    @State private var settings = Settings()
+    @State private var asDataURL = true
+    @State private var payload: Base64ImagePayload?
+    @State private var errorMessage: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Theme.Spacing.regular) {
+            OptionBar {
+                ModePicker("输出", selection: $asDataURL, options: [(true, "Data URL"), (false, "纯 Base64")])
+                OptionField("图片格式") {
+                    Picker("图片格式", selection: $settings.format) {
+                        ForEach(Base64ImageFormat.allCases) { Text($0.title).tag($0) }
+                    }
+                }
+                if settings.format == .jpeg {
+                    OptionField("质量") {
+                        Slider(value: $settings.quality, in: 0.1...1).frame(width: 130)
+                    }
+                    Text(settings.quality.formatted(.percent.precision(.fractionLength(0)))).monospacedDigit()
+                }
+            }
+            ToolSplit {
+                ImageSource(title: "图片", image: image, caption: caption) { image, name in
+                    self.image = image
+                    self.name = name
+                    encode()
+                } onError: { errorMessage = $0 }
+                CodeOutput(
+                    asDataURL ? "Data URL" : "Base64",
+                    text: payload.map { asDataURL ? $0.dataURL : $0.base64 } ?? "",
+                    placeholder: "选择图片后显示编码结果",
+                    error: errorMessage
+                )
+            }
+        }
+        .onChange(of: settings) { encode() }
     }
 
-    private func encodeImage() {
-        guard let image = sourceImage else { return }
+    private var caption: String? {
+        guard let image else { return nil }
+        let size = "\(Int(image.size.width)) × \(Int(image.size.height))"
+        let bytes = payload.map { " · " + Int64($0.byteCount).formatted(.byteCount(style: .file)) } ?? ""
+        return "\(name) · \(size)\(bytes)"
+    }
+
+    private func encode() {
+        guard let image else { return }
         do {
-            encodedPayload = try Base64ImageLogic.encode(
+            payload = try Base64ImageLogic.encode(
                 image: image,
-                format: format,
-                jpegQuality: CGFloat(jpegQuality)
+                format: settings.format,
+                jpegQuality: CGFloat(settings.quality)
             )
-            encodeError = nil
+            errorMessage = nil
         } catch {
-            encodedPayload = nil
-            encodeError = error.localizedDescription
+            payload = nil
+            errorMessage = error.localizedDescription
         }
     }
+}
 
-    private func pasteImageFromClipboard() {
-        guard let image = NSImage(pasteboard: .general) else {
-            encodeError = "剪贴板中没有图片"
-            return
-        }
-        sourceImage = image
-        sourceName = "剪贴板图片"
-        encodeError = nil
-        encodeImage()
+private struct Base64ImageDecoder: View {
+    private struct Outcome {
+        var result: Base64ImageDecodeResult?
+        var image: NSImage?
+        var error: String?
     }
 
-    private func chooseImageFile() {
-        let panel = NSOpenPanel()
-        panel.allowedContentTypes = [.png, .jpeg, .gif, .bmp, .webP]
-        panel.allowsMultipleSelection = false
-        panel.canChooseDirectories = false
-        panel.title = "选择图片"
-        guard panel.runModal() == .OK, let url = panel.url else { return }
-        guard let image = NSImage(contentsOf: url) else {
-            sourceImage = nil
-            sourceName = ""
-            encodedPayload = nil
-            encodeError = "无法读取图片：\(url.lastPathComponent)"
-            return
-        }
-        sourceImage = image
-        sourceName = url.lastPathComponent
-        encodeError = nil
-        encodeImage()
-    }
+    @State private var input = ""
+    @State private var outcome = Outcome()
 
-    // MARK: - Base64 → 图片
-
-    private var decodeSection: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 8) {
-                ToolSectionTitle("Base64 or Data URL")
-                Spacer()
-                PasteButton(text: $base64Input, title: "Paste Base64")
-                Button("Clear") { base64Input = "" }
-            }
-
-            MonospaceTextEditor(
-                placeholder: "粘贴 Base64 或 data:image/png;base64,...",
-                text: $base64Input,
-                minHeight: 140
-            )
-            .onChange(of: base64Input) { _, newValue in
-                decodeInput(newValue)
-            }
-
-            if let error = decodeError {
-                ErrorBanner(message: error)
-            }
-
-            if let result = decodedResult {
-                HStack(spacing: 12) {
-                    Text("类型：\(result.format.displayName)")
-                    Text("大小：\(result.byteCount) bytes")
-                    if let mime = result.declaredMimeType {
-                        Text("声明 MIME：\(mime)")
+    var body: some View {
+        ToolSplit {
+            CodeInput("Base64 或 Data URL", text: $input, placeholder: "data:image/png;base64,...")
+            Panel("图片", caption: caption) {
+                VStack(spacing: 0) {
+                    if let error = outcome.error {
+                        ErrorBanner(message: error).padding(Theme.Spacing.small)
                     }
-                    Spacer()
-                    CopyButton(text: result.dataURL, title: "Copy Data URL")
+                    if let image = outcome.image {
+                        Image(nsImage: image)
+                            .resizable()
+                            .scaledToFit()
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            .padding(Theme.Spacing.regular)
+                    } else {
+                        EmptyHint("粘贴 Base64 后显示图片", systemImage: "photo")
+                    }
                 }
-                .font(.caption)
-                .foregroundStyle(.secondary)
-
-                if let image = decodedImage {
-                    Image(nsImage: image)
-                        .resizable()
-                        .scaledToFit()
-                        .frame(maxWidth: 320, maxHeight: 220)
-                        .background(Color(nsColor: .textBackgroundColor))
-                        .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color.secondary.opacity(0.25)))
-                }
+                .frame(minHeight: Theme.panelMinHeight, idealHeight: Theme.panelMinHeight)
+            } accessory: {
+                CopyButton(text: outcome.result?.dataURL ?? "", title: "复制 Data URL")
             }
+        }
+        .onChange(of: input) { outcome = Self.decode(input) }
+    }
+
+    private var caption: String? {
+        outcome.result.map { result in
+            let size = Int64(result.byteCount).formatted(.byteCount(style: .file))
+            let mime = result.declaredMimeType.map { " · 声明 \($0)" } ?? ""
+            return "\(result.format.displayName) · \(size)\(mime)"
         }
     }
 
-    private func decodeInput(_ text: String) {
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else {
-            decodedResult = nil
-            decodedImage = nil
-            decodeError = nil
-            return
-        }
+    private static func decode(_ input: String) -> Outcome {
+        guard !input.allSatisfy(\.isWhitespace) else { return Outcome() }
         do {
-            let decoded = try Base64ImageLogic.decodeToImage(trimmed)
-            decodedResult = decoded.result
+            let decoded = try Base64ImageLogic.decodeToImage(input.trimmingCharacters(in: .whitespacesAndNewlines))
             switch decoded.image {
-            case .success(let image):
-                decodedImage = image
-                decodeError = nil
-            case .failure(let error):
-                decodedImage = nil
-                decodeError = error.localizedDescription
+            case .success(let image): return Outcome(result: decoded.result, image: image)
+            case .failure(let error): return Outcome(result: decoded.result, error: error.localizedDescription)
             }
         } catch {
-            decodedResult = nil
-            decodedImage = nil
-            decodeError = error.localizedDescription
+            return Outcome(error: error.localizedDescription)
         }
     }
 }

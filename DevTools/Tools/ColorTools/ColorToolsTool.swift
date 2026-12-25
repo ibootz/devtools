@@ -14,114 +14,90 @@ enum ColorToolsTool {
 }
 
 struct ColorToolsView: View {
-    @State private var input: String = ""
+    @State private var input = "#336699"
 
     private let examples = ["#336699", "#FF000080", "rgb(51, 102, 153)", "hsl(210, 50%, 40%)", "hsv(210, 66.7%, 60%)"]
 
-    var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            ToolSectionTitle("Color Input")
-            TextField("输入 #HEX、rgb()/rgba()、hsl()/hsla() 或 hsv()", text: $input)
-                .textFieldStyle(.roundedBorder)
-                .font(.system(.body, design: .monospaced))
-            HStack(spacing: 8) {
-                PasteButton(text: $input)
-                Button("Clear") { input = "" }
-                Spacer()
-                CopyButton(text: input, title: "Copy input")
-            }
-            HStack(spacing: 8) {
-                Text("示例：")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                ForEach(examples, id: \.self) { example in
-                    Button(example) { input = example }
-                        .font(.system(.caption, design: .monospaced))
-                }
-            }
-
-            if let message = errorMessage {
-                ErrorBanner(message: message)
-            }
-
-            if let color = parsedColor {
-                colorSwatch(color)
-                descriptionsSection(ColorToolsLogic.describe(color))
-            }
-        }
-    }
-
-    // MARK: - 计算结果
-
-    private var parseResult: Result<ColorValue, ColorToolsError>? {
+    private func evaluate() -> (color: ColorValue?, error: String?) {
         let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return nil }
+        guard !trimmed.isEmpty else { return (nil, nil) }
         do {
-            return .success(try ColorToolsLogic.parse(trimmed))
-        } catch let error as ColorToolsError {
-            return .failure(error)
+            return (try ColorToolsLogic.parse(trimmed), nil)
         } catch {
-            return .failure(.invalidValue(error.localizedDescription))
+            return (nil, error.localizedDescription)
         }
     }
 
-    private var parsedColor: ColorValue? {
-        if case .success(let value)? = parseResult { return value }
-        return nil
-    }
-
-    private var errorMessage: String? {
-        if case .failure(let error)? = parseResult {
-            return error.errorDescription ?? "颜色解析失败"
-        }
-        return nil
-    }
-
-    // MARK: - 输出区
-
-    private func colorSwatch(_ color: ColorValue) -> some View {
-        HStack(spacing: 12) {
-            RoundedRectangle(cornerRadius: 6)
-                .fill(
-                    Color(
-                        red: color.red / 255,
-                        green: color.green / 255,
-                        blue: color.blue / 255,
-                        opacity: color.alpha
-                    )
-                )
-                .frame(width: 96, height: 44)
-                .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color.secondary.opacity(0.35)))
-            Text("Preview")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-        }
-    }
-
-    private func descriptionsSection(_ descriptions: ColorDescriptions) -> some View {
-        let rows: [(String, String)] = [
-            ("HEX", descriptions.hex),
-            ("HEX (alpha)", descriptions.hexWithAlpha),
-            ("RGB", descriptions.rgb),
-            ("RGBA", descriptions.rgba),
-            ("HSL", descriptions.hsl),
-            ("HSV", descriptions.hsv),
-            ("CMYK", descriptions.cmyk),
-        ]
-        return VStack(alignment: .leading, spacing: 10) {
-            ToolSectionTitle("Conversions")
-            Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 8) {
-                ForEach(Array(rows.enumerated()), id: \.offset) { item in
-                    let row = item.element
-                    GridRow(alignment: .firstTextBaseline) {
-                        Text(row.0)
-                            .foregroundStyle(.secondary)
-                            .gridColumnAlignment(.trailing)
-                        Text(row.1)
-                            .font(.system(.body, design: .monospaced))
-                            .textSelection(.enabled)
-                        CopyButton(text: row.1, title: "Copy")
+    var body: some View {
+        let result = evaluate()
+        VStack(alignment: .leading, spacing: Theme.Spacing.regular) {
+            HStack(spacing: Theme.Spacing.small) {
+                LineInput("颜色", text: $input, placeholder: "#HEX、rgb()/rgba()、hsl()/hsla() 或 hsv()")
+                ColorPicker("取色", selection: pickerSelection(result.color))
+                    .labelsHidden()
+                    .help("打开取色器")
+            }
+            ExampleChips(examples: examples) { input = $0 }
+            ToolSplit {
+                Panel("预览") {
+                    ZStack {
+                        Checkerboard()
+                        if let color = result.color { Self.swiftUIColor(color) }
                     }
+                    .frame(minHeight: 160)
+                }
+                ResultPanel(
+                    title: "各格式写法",
+                    items: result.color.map(Self.items) ?? [],
+                    labelWidth: 100,
+                    emptyText: "输入颜色后显示各种写法",
+                    emptyImage: "paintpalette",
+                    error: result.error
+                )
+            }
+        }
+    }
+
+    private static func items(for color: ColorValue) -> [ResultItem] {
+        let text = ColorToolsLogic.describe(color)
+        return [
+            ResultItem("HEX", text.hex),
+            ResultItem("HEX（含透明）", text.hexWithAlpha),
+            ResultItem("RGB", text.rgb),
+            ResultItem("RGBA", text.rgba),
+            ResultItem("HSL", text.hsl),
+            ResultItem("HSV", text.hsv),
+            ResultItem("CMYK", text.cmyk),
+        ]
+    }
+
+    private static func swiftUIColor(_ color: ColorValue) -> Color {
+        Color(.sRGB, red: color.red / 255, green: color.green / 255, blue: color.blue / 255, opacity: color.alpha)
+    }
+
+    /// 取色器改动写回输入框，保持输入框是唯一的数据来源。
+    private func pickerSelection(_ color: ColorValue?) -> Binding<Color> {
+        Binding(
+            get: { color.map(Self.swiftUIColor) ?? .black },
+            set: { picked in
+                guard let srgb = NSColor(picked).usingColorSpace(.sRGB) else { return }
+                func byte(_ value: CGFloat) -> Int { Int((min(max(value, 0), 1) * 255).rounded()) }
+                let rgb = String(format: "#%02X%02X%02X", byte(srgb.redComponent), byte(srgb.greenComponent), byte(srgb.blueComponent))
+                input = srgb.alphaComponent < 1 ? rgb + String(format: "%02X", byte(srgb.alphaComponent)) : rgb
+            }
+        )
+    }
+}
+
+/// 透明度底纹。
+private struct Checkerboard: View {
+    var body: some View {
+        Canvas { context, size in
+            let cell: CGFloat = 10
+            for row in 0..<Int((size.height / cell).rounded(.up)) {
+                for column in 0..<Int((size.width / cell).rounded(.up)) where (row + column).isMultiple(of: 2) {
+                    let rect = CGRect(x: CGFloat(column) * cell, y: CGFloat(row) * cell, width: cell, height: cell)
+                    context.fill(Path(rect), with: .color(.gray.opacity(0.18)))
                 }
             }
         }

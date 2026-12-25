@@ -14,77 +14,31 @@ enum HTMLEncodeTool {
 }
 
 struct HTMLEncodeView: View {
-    private enum Direction: String, CaseIterable, Identifiable {
-        case encode
-        case decode
-
-        var id: String { rawValue }
-        var title: String { self == .encode ? "Encode" : "Decode" }
+    private struct Settings: Equatable {
+        var isEncoding = true
+        var options = HTMLEncodeOptions(encodeNonASCII: false, useNamedReferences: true, useDecimalFormat: false)
     }
 
-    @State private var direction: Direction = .encode
-    @State private var input: String = ""
-    @State private var encodeNonASCII: Bool = false
-    @State private var useNamedReferences: Bool = true
-    @State private var useDecimalFormat: Bool = false
-
-    private var outputText: String {
-        switch direction {
-        case .encode:
-            return HTMLEncodeLogic.encode(
-                input,
-                options: HTMLEncodeOptions(
-                    encodeNonASCII: encodeNonASCII,
-                    useNamedReferences: useNamedReferences,
-                    useDecimalFormat: useDecimalFormat
-                )
-            )
-        case .decode:
-            return HTMLEncodeLogic.decode(input)
-        }
-    }
+    @State private var settings = Settings()
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Picker("方向", selection: $direction) {
-                ForEach(Direction.allCases) { item in
-                    Text(item.title).tag(item)
-                }
+        TextConversionView(
+            inputPlaceholder: settings.isEncoding
+                ? "输入包含 < > & \" ' 的文本"
+                : "输入包含 &amp; &#x4E2D; 等实体的文本",
+            settings: settings,
+            skipsBlank: false
+        ) { input, settings in
+            settings.isEncoding
+                ? HTMLEncodeLogic.encode(input, options: settings.options)
+                : HTMLEncodeLogic.decode(input)
+        } options: {
+            ModePicker("方向", selection: $settings.isEncoding, options: [(true, "编码"), (false, "解码")])
+            if settings.isEncoding {
+                Toggle("编码非 ASCII 字符", isOn: $settings.options.encodeNonASCII)
+                Toggle("使用命名实体（&copy;）", isOn: $settings.options.useNamedReferences)
+                Toggle("十进制数字实体（&#20013;）", isOn: $settings.options.useDecimalFormat)
             }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            .frame(maxWidth: 280)
-
-            HStack {
-                ToolSectionTitle("Input")
-                Spacer()
-                PasteButton(text: $input)
-                Button("Clear") { input = "" }
-            }
-            MonospaceTextEditor(
-                placeholder: direction == .encode ? "输入包含 < > & \" ' 的文本" : "输入包含 &amp; &#x4E2D; 等实体的文本",
-                text: $input,
-                minHeight: 150
-            )
-
-            if direction == .encode {
-                ToolSectionTitle("Options")
-                HStack(spacing: 20) {
-                    Toggle("编码非 ASCII 字符", isOn: $encodeNonASCII)
-                    Toggle("使用命名实体（&copy;）", isOn: $useNamedReferences)
-                    Toggle("十进制数字实体（&#20013;）", isOn: $useDecimalFormat)
-                    Spacer()
-                }
-                .toggleStyle(.checkbox)
-                .font(.callout)
-            }
-
-            HStack {
-                ToolSectionTitle("Output")
-                Spacer()
-                CopyButton(text: outputText)
-            }
-            OutputBox(text: outputText, minHeight: 150, placeholder: "结果")
         }
     }
 }

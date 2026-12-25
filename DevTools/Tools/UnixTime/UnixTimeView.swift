@@ -1,209 +1,125 @@
 import SwiftUI
-import AppKit
 
 struct UnixTimeView: View {
     @State private var model = UnixTimeModel()
     @State private var showingSettings = false
-    @State private var timezoneSelection = ""
+    @State private var newTimezone = ""
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 18) {
-            inputSection
-
-            if let message = model.errorMessage {
-                Label(message, systemImage: "exclamationmark.triangle")
-                    .foregroundStyle(.orange)
-                    .font(.callout)
-            }
-
-            if let result = model.result {
-                outputSection(result)
-            }
-
-            Divider()
-            timezoneSection
-        }
-    }
-
-    // MARK: - 输入区
-
-    private var inputSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("Input:")
-                .font(.headline)
-            TextField("输入 Unix 时间戳、ISO 8601 日期或算式", text: $model.input)
-                .textFieldStyle(.roundedBorder)
-                .font(.system(.body, design: .monospaced))
-
-            HStack(spacing: 8) {
-                Picker("输入格式", selection: $model.format) {
-                    ForEach(UnixInputFormat.allCases) { format in
-                        Text(format.title).tag(format)
+        VStack(alignment: .leading, spacing: Theme.Spacing.regular) {
+            LineInput("时间", text: $model.input, placeholder: "Unix 时间戳、ISO 8601 日期或算式")
+            OptionBar {
+                OptionField("输入格式") {
+                    Picker("输入格式", selection: $model.format) {
+                        ForEach(UnixInputFormat.allCases) { Text($0.title).tag($0) }
                     }
                 }
-                .labelsHidden()
-                .frame(maxWidth: 300)
-
-                Button("Clipboard") { model.readFromClipboard() }
-                Button("Set input to current time") { model.setNow() }
-                Button("Clear") { model.clear() }
-
-                Spacer()
-
-                Button {
-                    showingSettings.toggle()
-                } label: {
-                    Image(systemName: "gearshape")
+                Button { model.setNow() } label: { Label("当前时间", systemImage: "clock") }
+                    .keyboardShortcut("r")
+                    .help("填入当前时间（⌘R）")
+                Button { showingSettings.toggle() } label: { Label("自动识别", systemImage: "gearshape") }
+                    .popover(isPresented: $showingSettings, arrowEdge: .bottom) {
+                        UnixTimeSettingsView(model: model)
+                    }
+                HintText("支持 + - * / 运算，例如 1700000000 + 3600")
+            }
+            if let message = model.errorMessage { ErrorBanner(message: message) }
+            ToolSplit {
+                // 相对时间每秒刷新。
+                TimelineView(.periodic(from: .now, by: 1)) { context in
+                    ResultPanel(
+                        title: "结果",
+                        items: model.result.map { items(of: $0, now: context.date) } ?? [],
+                        labelWidth: 100,
+                        emptyText: "输入时间后显示换算结果",
+                        emptyImage: "clock"
+                    )
                 }
-                .help("自动识别设置")
-                .popover(isPresented: $showingSettings, arrowEdge: .bottom) {
-                    UnixTimeSettingsView(model: model)
+                VStack(spacing: Theme.Spacing.regular) {
+                    ResultPanel(
+                        title: "其他格式（本地时区）",
+                        items: model.result.map(Self.otherFormats) ?? [],
+                        labelWidth: 210,
+                        emptyImage: "calendar"
+                    )
+                    timezonePanel
                 }
             }
-
-            Text("Tips: Mathematical operators + - * / are supported")
-                .font(.caption)
-                .foregroundStyle(.secondary)
         }
+        .onAppear { if model.input.isEmpty, model.result == nil { model.setNow() } }
     }
 
-    // MARK: - 输出区
+    private func items(of result: UnixTimeResult, now: Date) -> [ResultItem] {
+        [
+            ResultItem("Unix 时间戳", String(result.unixSeconds)),
+            ResultItem("UTC", result.utc),
+            ResultItem("本地", result.local),
+            ResultItem("相对现在", UnixTimeParser.relativeString(from: result.date, to: now)),
+            ResultItem("一年第几天", String(result.dayOfYear)),
+            ResultItem("一年第几周", String(result.weekOfYear)),
+            ResultItem("闰年", result.isLeapYear ? "是" : "否"),
+        ]
+    }
 
-    private func outputSection(_ result: UnixTimeResult) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 8) {
-                row("UTC (ISO 8601):", result.utc)
-                row("Local:", result.local)
-                GridRow(alignment: .firstTextBaseline) {
-                    fieldLabel("Relative:")
-                    TimelineView(.periodic(from: .now, by: 1)) { context in
-                        let text = UnixTimeParser.relativeString(from: result.date, to: context.date)
-                        HStack(spacing: 4) {
-                            fieldValue(text)
-                            if text.contains("mo") {
-                                Image(systemName: "info.circle")
-                                    .foregroundStyle(.secondary)
-                                    .help("Estimated using 365 days per year and 30 days per month")
-                            }
-                        }
+    private static func otherFormats(of result: UnixTimeResult) -> [ResultItem] {
+        zip(UnixTimeParser.otherFormatStrings, result.otherFormats).map { ResultItem($0, $1) }
+    }
+
+    private var timezonePanel: some View {
+        Panel("其他时区") {
+            VStack(spacing: 0) {
+                if model.timezones.isEmpty {
+                    EmptyHint("从右上角添加时区，对照同一时刻", systemImage: "globe").frame(minHeight: 100)
+                }
+                ForEach(model.timezones, id: \.self) { identifier in
+                    HStack(spacing: 0) {
+                        ResultRow(label: identifier, value: displayString(for: identifier), labelWidth: 150)
+                        Button { model.removeTimezone(identifier) } label: { Label("移除", systemImage: "minus.circle") }
+                            .buttonStyle(.panel)
+                            .labelStyle(.iconOnly)
+                            .help("移除")
                     }
                 }
-                row("Day of year", "\(result.dayOfYear)")
-                row("Week of year", "\(result.weekOfYear)")
-                row("Is leap year?", result.isLeapYear ? "true" : "false")
-                row("Unix time:", "\(result.unixSeconds)")
             }
-            .textSelection(.enabled)
-
-            Text("Other formats (local)")
-                .font(.headline)
-                .padding(.top, 6)
-
-            Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 8) {
-                ForEach(Array(result.otherFormats.enumerated()), id: \.offset) { index, text in
-                    row(UnixTimeParser.otherFormatStrings[index], text)
-                }
-            }
-            .textSelection(.enabled)
-        }
-    }
-
-    private func row(_ label: String, _ value: String) -> some View {
-        GridRow(alignment: .firstTextBaseline) {
-            fieldLabel(label)
-            fieldValue(value)
-        }
-    }
-
-    private func fieldLabel(_ text: String) -> some View {
-        Text(text)
-            .foregroundStyle(.secondary)
-            .gridColumnAlignment(.trailing)
-    }
-
-    private func fieldValue(_ text: String) -> some View {
-        Text(text)
-            .font(.system(.body, design: .monospaced))
-    }
-
-    // MARK: - 时区列表
-
-    private var timezoneSection: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("Other timezones:")
-                .font(.headline)
-
-            Picker("Add timezone...", selection: $timezoneSelection) {
-                Text("Add timezone...").tag("")
-                ForEach(TimeZone.knownTimeZoneIdentifiers, id: \.self) { identifier in
-                    Text(identifier).tag(identifier)
-                }
+        } accessory: {
+            Picker("添加时区", selection: $newTimezone) {
+                Text("添加时区…").tag("")
+                ForEach(TimeZone.knownTimeZoneIdentifiers, id: \.self) { Text($0).tag($0) }
             }
             .labelsHidden()
-            .frame(maxWidth: 320)
-            .onChange(of: timezoneSelection) { _, newValue in
-                guard !newValue.isEmpty else { return }
-                model.addTimezone(newValue)
-                timezoneSelection = ""
-            }
-
-            if model.timezones.isEmpty {
-                Text("(Pick a timezone to get started...)")
-                    .foregroundStyle(.secondary)
-                    .font(.callout)
-            } else {
-                ForEach(model.timezones, id: \.self) { identifier in
-                    HStack {
-                        Text(displayString(for: identifier))
-                            .font(.system(.body, design: .monospaced))
-                        Spacer()
-                        Button("Remove") { model.removeTimezone(identifier) }
-                    }
-                }
+            .controlSize(.small)
+            .frame(width: 150)
+            .onChange(of: newTimezone) { _, identifier in
+                guard !identifier.isEmpty else { return }
+                model.addTimezone(identifier)
+                newTimezone = ""
             }
         }
     }
 
     private func displayString(for identifier: String) -> String {
-        let zone = TimeZone(identifier: identifier) ?? .current
-        let date = model.parsedDate ?? Date()
-        return UnixTimeParser.format(date: date, in: zone)
+        UnixTimeParser.format(date: model.parsedDate ?? Date(), in: TimeZone(identifier: identifier) ?? .current)
     }
 }
 
-// MARK: - 自动识别设置面板
-
+/// 自动识别设置。
 struct UnixTimeSettingsView: View {
     @Bindable var model: UnixTimeModel
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("自动识别")
-                .font(.headline)
-
-            Toggle("Auto detect when input is a number within range:", isOn: $model.autoDetectEnabled)
+        VStack(alignment: .leading, spacing: Theme.Spacing.regular) {
+            Toggle("数字落在此范围内时自动识别为秒级时间戳", isOn: $model.autoDetectEnabled)
                 .toggleStyle(.checkbox)
-
-            HStack(spacing: 8) {
-                Text("Start")
-                TextField("946684800", text: $model.autoDetectStart)
-                    .frame(width: 130)
-                Text("End")
-                TextField("32503593600", text: $model.autoDetectEnd)
-                    .frame(width: 130)
+            HStack(spacing: Theme.Spacing.small) {
+                Text("从")
+                TextField(UnixTimeModel.defaultStart, text: $model.autoDetectStart).frame(width: 130)
+                Text("到")
+                TextField(UnixTimeModel.defaultEnd, text: $model.autoDetectEnd).frame(width: 130)
+                Button("恢复默认") { model.resetDetectDefaults() }
             }
-            .font(.callout)
-
-            Text("默认范围：946684800（2000-01-01T00:00:00Z）～ 32503593600（2999-12-31T00:00:00Z）")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-
-            HStack {
-                Spacer()
-                Button("Reset to defaults") { model.resetDetectDefaults() }
-            }
+            .textFieldStyle(.roundedBorder)
+            HintText("默认范围：946684800（2000-01-01）～ 32503593600（2999-12-31）")
         }
-        .padding(16)
-        .frame(width: 420)
+        .padding(Theme.Spacing.page)
     }
 }

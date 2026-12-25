@@ -15,48 +15,21 @@ enum StringCaseConverterTool {
 
 struct StringCaseConverterView: View {
     @State private var input = ""
-
-    private var conversions: [CaseConversion] {
-        StringCaseConverterLogic.convertAll(input)
-    }
-
-    private var isEmptyInput: Bool {
-        input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-    }
+    @State private var results = BackgroundValue<[CaseConversion]>([])
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            ToolSectionTitle("Input")
-            MonospaceTextEditor(
-                placeholder: "输入或粘贴字符串，例如 HTTPServerResponse 2",
-                text: $input,
-                minHeight: 100
+        ToolSplit {
+            CodeInput("文本", text: $input, placeholder: "HTTPServerResponse 2")
+            ResultPanel(
+                title: "命名风格",
+                items: results.value.map { ResultItem($0.title, $0.value) },
+                emptyText: "输入任意大小写混合的文本，实时转换为各种命名风格",
+                emptyImage: "textformat"
             )
-
-            HStack(spacing: 8) {
-                PasteButton(text: $input)
-                Button("Clear") { input = "" }
-            }
-
-            if isEmptyInput {
-                Text("输入任意大小写混合文本，实时转换为 14 种命名风格。")
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-            } else {
-                ToolSectionTitle("Results")
-                Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 8) {
-                    ForEach(conversions) { item in
-                        GridRow(alignment: .firstTextBaseline) {
-                            Text(item.title)
-                                .foregroundStyle(.secondary)
-                                .gridColumnAlignment(.trailing)
-                            Text(item.value.isEmpty ? " " : item.value)
-                                .font(.system(.body, design: .monospaced))
-                                .textSelection(.enabled)
-                            CopyButton(text: item.value)
-                        }
-                    }
-                }
+        }
+        .onChange(of: input) {
+            results.update(size: input.utf8.count) { [input] in
+                input.allSatisfy(\.isWhitespace) ? [] : StringCaseConverterLogic.convertAll(input)
             }
         }
     }

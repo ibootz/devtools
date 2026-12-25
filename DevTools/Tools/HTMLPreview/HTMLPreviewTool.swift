@@ -17,49 +17,25 @@ enum HTMLPreviewTool {
 struct HTMLPreviewView: View {
     @State private var source = """
     <h1>Hello, HTML!</h1>
-    <p>编辑上方 HTML 源码，下方预览会实时刷新。</p>
+    <p>编辑 HTML 源码，预览会实时刷新。</p>
     <ul>
       <li>支持完整文档，也支持 HTML 片段</li>
       <li>中文内容自动使用 UTF-8 编码</li>
     </ul>
     """
+    /// 停止输入后再刷新预览，避免逐键重新加载页面。
+    @State private var document = BackgroundValue("", syncLimit: 0, debounce: .milliseconds(200))
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            ToolSectionTitle("HTML 源码")
-            MonospaceTextEditor(placeholder: "输入 HTML 源码...", text: $source, minHeight: 200)
-            HStack(spacing: 8) {
-                PasteButton(text: $source)
-                CopyButton(text: source)
-                Button("Clear") { source = "" }
-                Spacer()
+        ToolSplit {
+            CodeInput("HTML", text: $source, placeholder: "输入 HTML 源码")
+            Panel("预览") {
+                WebPreview(html: document.value)
+                    .frame(minHeight: Theme.panelMinHeight)
             }
-
-            ToolSectionTitle("预览")
-            HTMLPreviewWebView(html: HTMLPreviewLogic.prepareHTML(source))
-                .frame(minHeight: 300)
-                .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color.secondary.opacity(0.25)))
         }
-    }
-}
-
-/// 把 WKWebView 包装给 SwiftUI；仅在 HTML 内容变化时重新 loadHTMLString。
-struct HTMLPreviewWebView: NSViewRepresentable {
-    let html: String
-
-    func makeCoordinator() -> Coordinator { Coordinator() }
-
-    func makeNSView(context: Context) -> WKWebView {
-        WKWebView(frame: .zero, configuration: WKWebViewConfiguration())
-    }
-
-    func updateNSView(_ webView: WKWebView, context: Context) {
-        guard context.coordinator.lastHTML != html else { return }
-        context.coordinator.lastHTML = html
-        webView.loadHTMLString(html, baseURL: nil)
-    }
-
-    final class Coordinator {
-        var lastHTML: String?
+        .onChange(of: source, initial: true) {
+            document.update(size: source.utf8.count) { [source] in HTMLPreviewLogic.prepareHTML(source) }
+        }
     }
 }

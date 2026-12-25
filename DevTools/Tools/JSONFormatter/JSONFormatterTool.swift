@@ -14,151 +14,59 @@ enum JSONFormatterTool {
 }
 
 struct JSONFormatterView: View {
+    private struct Settings: Equatable {
+        var isMinifying = false
+        var options = JSONFormatterLogic.Options(indentStyle: .twoSpaces, sortKeys: false, escapeNonASCII: false)
+    }
+
+    private struct Report: Sendable {
+        var conversion = TextConversion.empty
+        var summary: String?
+    }
+
     @State private var input = ""
-    @State private var output = ""
-    @State private var errorMessage: String?
-    @State private var statusMessage: String?
-    @State private var indentStyle: JSONFormatterLogic.IndentStyle = .twoSpaces
-    @State private var sortKeys = false
-    @State private var escapeNonASCII = false
+    @State private var settings = Settings()
+    @State private var report = BackgroundValue(Report())
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            inputSection
-            optionsSection
-            if let errorMessage {
-                ErrorBanner(message: errorMessage)
-            }
-            if let statusMessage {
-                Label(statusMessage, systemImage: "checkmark.circle")
-                    .font(.callout)
-                    .foregroundStyle(.green)
-                    .textSelection(.enabled)
-            }
-            outputSection
-        }
-    }
-
-    // MARK: - 输入区
-
-    private var inputSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            ToolSectionTitle("Input")
-            MonospaceTextEditor(
-                placeholder: "输入 JSON，例如 {\"name\": \"DevTools\", \"version\": 1}",
-                text: $input,
-                minHeight: 180
-            )
-            HStack(spacing: 8) {
-                PasteButton(text: $input)
-                Button("Format") { runFormat() }
-                Button("Minify") { runMinify() }
-                Button("Validate") { runValidate() }
-                Button("Clear") { clear() }
-                Spacer()
-            }
-        }
-    }
-
-    // MARK: - 选项区
-
-    private var optionsSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            ToolSectionTitle("Options")
-            HStack(spacing: 16) {
-                Picker("Indentation", selection: $indentStyle) {
-                    ForEach(JSONFormatterLogic.IndentStyle.allCases) { style in
-                        Text(style.title).tag(style)
+        VStack(alignment: .leading, spacing: Theme.Spacing.regular) {
+            OptionBar {
+                ModePicker("操作", selection: $settings.isMinifying, options: [(false, "美化"), (true, "压缩")])
+                if !settings.isMinifying {
+                    OptionField("缩进") {
+                        Picker("缩进", selection: $settings.options.indentStyle) {
+                            ForEach(JSONFormatterLogic.IndentStyle.allCases) { Text($0.title).tag($0) }
+                        }
                     }
                 }
-                .frame(maxWidth: 240)
-
-                Toggle("Sort keys", isOn: $sortKeys)
-                    .toggleStyle(.checkbox)
-
-                Toggle("Escape non-ASCII", isOn: $escapeNonASCII)
-                    .toggleStyle(.checkbox)
-
-                Spacer()
+                Toggle("按键名排序", isOn: $settings.options.sortKeys)
+                Toggle("转义非 ASCII 字符", isOn: $settings.options.escapeNonASCII)
+            }
+            ToolSplit {
+                CodeInput("JSON", text: $input, placeholder: "{\"name\": \"DevTools\", \"version\": 1}")
+                CodeOutput(
+                    settings.isMinifying ? "压缩结果" : "美化结果",
+                    text: report.value.conversion.output,
+                    placeholder: "校验并格式化后的 JSON 会实时显示在这里",
+                    error: report.value.conversion.error,
+                    status: report.value.summary,
+                    isUpdating: report.isUpdating
+                )
             }
         }
+        .onChange(of: input) { recompute() }
+        .onChange(of: settings) { recompute() }
     }
 
-    // MARK: - 输出区
-
-    private var outputSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                ToolSectionTitle("Output")
-                Spacer()
-                CopyButton(text: output)
+    private func recompute() {
+        report.update(size: input.utf8.count) { [input, settings] in
+            let conversion = TextConversion(input: input) {
+                settings.isMinifying
+                    ? try JSONFormatterLogic.minify($0, options: settings.options)
+                    : try JSONFormatterLogic.format($0, options: settings.options)
             }
-            OutputBox(
-                text: output,
-                minHeight: 220,
-                placeholder: "格式化后的 JSON 会显示在这里"
-            )
+            let summary = conversion.output.isEmpty ? nil : try? JSONFormatterLogic.validate(input).summary
+            return Report(conversion: conversion, summary: summary)
         }
-    }
-
-    // MARK: - 操作
-
-    private var options: JSONFormatterLogic.Options {
-        JSONFormatterLogic.Options(
-            indentStyle: indentStyle,
-            sortKeys: sortKeys,
-            escapeNonASCII: escapeNonASCII
-        )
-    }
-
-    private func runFormat() {
-        perform {
-            try JSONFormatterLogic.format(input, options: options)
-        }
-    }
-
-    private func runMinify() {
-        perform {
-            try JSONFormatterLogic.minify(input, options: options)
-        }
-    }
-
-    private func runValidate() {
-        do {
-            let info = try JSONFormatterLogic.validate(input)
-            output = ""
-            errorMessage = nil
-            statusMessage = info.summary
-        } catch {
-            output = ""
-            statusMessage = nil
-            errorMessage = describe(error)
-        }
-    }
-
-    private func perform(_ action: () throws -> String) {
-        do {
-            output = try action()
-            errorMessage = nil
-            statusMessage = nil
-        } catch {
-            output = ""
-            statusMessage = nil
-            errorMessage = describe(error)
-        }
-    }
-
-    private func clear() {
-        input = ""
-        output = ""
-        errorMessage = nil
-        statusMessage = nil
-    }
-
-    private func describe(_ error: Error) -> String {
-        if let localized = error as? LocalizedError, let description = localized.errorDescription {
-            return description
-        }
-        return error.localizedDescription
     }
 }

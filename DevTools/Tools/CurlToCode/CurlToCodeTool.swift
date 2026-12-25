@@ -18,23 +18,17 @@ struct CurlToCodeView: View {
 
     var body: some View {
         TextConversionView(
-            inputTitle: "Input cURL",
+            inputTitle: "cURL 命令",
             inputPlaceholder: "curl -X POST 'https://api.example.com/items' -H 'Content-Type: application/json' -d '{\"name\":\"demo\"}'",
-            inputMinHeight: 180,
-            outputTitle: "Output",
-            outputPlaceholder: "代码输出",
-            outputMinHeight: 240
-        ) { input in
-            try CurlToCodeLogic.convert(input, to: language)
+            outputTitle: "代码",
+            settings: language
+        ) { input, options in
+            try CurlToCodeLogic.convert(input, to: options)
         } options: {
-            HStack(spacing: 8) {
-                Spacer()
+            OptionField("目标语言") {
                 Picker("目标语言", selection: $language) {
-                    ForEach(CurlTargetLanguage.allCases) { item in
-                        Text(item.title).tag(item)
-                    }
+                    ForEach(CurlTargetLanguage.allCases) { Text($0.title).tag($0) }
                 }
-                .frame(maxWidth: 220)
             }
         }
     }

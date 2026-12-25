@@ -14,45 +14,30 @@ enum HashingTool {
 }
 
 struct HashingView: View {
-    @State private var input = ""
-    @State private var uppercase = false
-
-    private var results: [HashResult] {
-        HashingLogic.allHashes(of: input, uppercase: uppercase)
+    private struct Request: Equatable {
+        var input = ""
+        var uppercase = false
     }
 
+    @State private var request = Request()
+    @State private var results = BackgroundValue<[HashResult]>([])
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            ToolSectionTitle("Input")
-            MonospaceTextEditor(placeholder: "Enter text to hash...", text: $input, minHeight: 140)
-
-            HStack(spacing: 8) {
-                PasteButton(text: $input)
-                Button("Clear") { input = "" }
-                Spacer()
-                Toggle("Uppercase", isOn: $uppercase)
-                    .toggleStyle(.checkbox)
-            }
-
-            if input.isEmpty {
-                Text("输入文本后将实时显示 MD5、SHA-1、SHA-256、SHA-384、SHA-512 结果。")
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-            } else {
-                ToolSectionTitle("Hashes")
-                Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 8) {
-                    ForEach(results) { result in
-                        GridRow(alignment: .firstTextBaseline) {
-                            Text(result.algorithm.title)
-                                .foregroundStyle(.secondary)
-                                .gridColumnAlignment(.trailing)
-                            Text(result.value)
-                                .font(.system(.body, design: .monospaced))
-                                .textSelection(.enabled)
-                            CopyButton(text: result.value)
-                        }
-                    }
-                }
+        VStack(alignment: .leading, spacing: Theme.Spacing.regular) {
+            OptionBar { Toggle("大写输出", isOn: $request.uppercase) }
+            CodeInput("文本", text: $request.input, placeholder: "输入要计算哈希的文本", minHeight: 160)
+            ResultPanel(
+                title: "哈希值",
+                items: results.value.map { ResultItem($0.algorithm.title, $0.value) },
+                labelWidth: 80,
+                emptyText: "输入文本后实时显示 MD5、SHA-1、SHA-256、SHA-384、SHA-512",
+                emptyImage: "number.square"
+            )
+            .fixedSize(horizontal: false, vertical: true)
+        }
+        .onChange(of: request) {
+            results.update(size: request.input.utf8.count) { [request] in
+                request.input.isEmpty ? [] : HashingLogic.allHashes(of: request.input, uppercase: request.uppercase)
             }
         }
     }

@@ -17,7 +17,6 @@ struct ERBView: View {
     var body: some View {
         FormatterToolView(
             inputPlaceholder: "粘贴 ERB 模板源码…",
-            outputPlaceholder: "格式化后的 ERB 输出",
             beautify: { input, options in try ERBLogic.beautify(input, options: options) },
             minify: { input in try ERBLogic.minify(input) }
         )

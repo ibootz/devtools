@@ -14,96 +14,46 @@ enum LoremIpsumTool {
 }
 
 struct LoremIpsumView: View {
-    @State private var kind: LoremUnit = .paragraphs
-    @State private var count: Int = 3
-    @State private var startWithLoremIpsum = true
+    @State private var options = LoremOptions(kind: .paragraphs, count: 3, startWithLoremIpsum: true, seed: nil)
     @State private var seedText = ""
     @State private var output = ""
     @State private var errorMessage: String?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            ToolSectionTitle("选项")
-
-            HStack(spacing: 16) {
-                Picker("类型", selection: $kind) {
-                    ForEach(LoremUnit.allCases) { unit in
-                        Text(unit.title).tag(unit)
-                    }
+        VStack(alignment: .leading, spacing: Theme.Spacing.regular) {
+            OptionBar {
+                ModePicker("类型", selection: $options.kind, options: LoremUnit.allCases.map { ($0, $0.title) })
+                NumberField("数量", value: $options.count, range: LoremIpsumLogic.minCount...LoremIpsumLogic.maxCount)
+                if options.kind.supportsLoremPrefix {
+                    Toggle("以 Lorem ipsum 开头", isOn: $options.startWithLoremIpsum)
                 }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .frame(maxWidth: 340)
-
-                Stepper("数量：\(count)", value: $count, in: LoremIpsumLogic.minCount...LoremIpsumLogic.maxCount)
-            }
-
-            if kind.supportsLoremPrefix {
-                Toggle("以 Lorem ipsum 开头", isOn: $startWithLoremIpsum)
-                    .toggleStyle(.checkbox)
-            }
-
-            HStack(spacing: 8) {
-                Text("随机种子")
-                TextField("留空则随机", text: $seedText)
-                    .textFieldStyle(.roundedBorder)
-                    .font(.system(.body, design: .monospaced))
-                    .frame(maxWidth: 240)
-                Button("换一个种子") {
-                    seedText = String(LoremIpsumLogic.randomSeed())
+                OptionField("固定种子") {
+                    TextField("留空则每次随机", text: $seedText)
+                        .textFieldStyle(.roundedBorder)
+                        .font(.system(size: 12, design: .monospaced))
+                        .frame(width: 170)
                 }
-                Spacer()
-                Button("生成") { generate() }
+                .help("填同一个种子会得到同样的结果")
+                Button { generate() } label: { Label("重新生成", systemImage: "arrow.clockwise") }
+                    .keyboardShortcut("r")
+                    .help("重新生成（⌘R）")
             }
-
-            if let errorMessage {
-                ErrorBanner(message: errorMessage)
-            }
-
-            HStack {
-                ToolSectionTitle("结果")
-                Spacer()
-                CopyButton(text: output)
-            }
-            OutputBox(text: output, minHeight: 220)
+            CodeOutput("占位文本", text: output, error: errorMessage)
         }
-        .onAppear {
-            if seedText.isEmpty {
-                seedText = String(LoremIpsumLogic.randomSeed())
-            }
-            generate()
-        }
-        .onChange(of: kind) { _, _ in generate() }
-        .onChange(of: count) { _, _ in generate() }
-        .onChange(of: startWithLoremIpsum) { _, _ in generate() }
-        .onChange(of: seedText) { _, _ in generate() }
+        .onAppear { if output.isEmpty { generate() } }
+        .onChange(of: options) { generate() }
+        .onChange(of: seedText) { generate() }
     }
 
     private func generate() {
-        let trimmed = seedText.trimmingCharacters(in: .whitespacesAndNewlines)
-        var seed: UInt64?
-        if trimmed.isEmpty {
-            seed = nil
-        } else if let value = UInt64(trimmed) {
-            seed = value
-        } else {
-            output = ""
-            errorMessage = "随机种子必须是非负整数（0～\(UInt64.max)）"
-            return
-        }
-
         do {
-            let options = LoremOptions(
-                kind: kind,
-                count: count,
-                startWithLoremIpsum: startWithLoremIpsum,
-                seed: seed
-            )
+            var options = options
+            options.seed = try SeedInput.parse(seedText)
             output = try LoremIpsumLogic.generate(options)
             errorMessage = nil
         } catch {
             output = ""
-            errorMessage = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+            errorMessage = error.localizedDescription
         }
     }
 }

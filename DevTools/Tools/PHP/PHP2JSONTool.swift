@@ -14,30 +14,19 @@ enum PHP2JSONTool {
 }
 
 struct PHP2JSONView: View {
-    @State private var prettyPrinted = true
+    @State private var options = PHP2JSONLogic.Options(prettyPrinted: true)
 
     var body: some View {
         TextConversionView(
-            inputTitle: "PHP 输入",
-            inputPlaceholder: "粘贴 PHP 数组/对象字面量，例如 ['name' => 'Alice', 'age' => 30] 或 array(...)",
-            outputTitle: "JSON 输出",
-            outputPlaceholder: "转换结果",
-            copyTitle: "Copy JSON"
-        ) { input in
-            try PHP2JSONLogic.convert(
-                input,
-                options: PHP2JSONLogic.Options(prettyPrinted: prettyPrinted)
-            )
+            inputTitle: "PHP",
+            inputPlaceholder: "['name' => 'Alice', 'age' => 30]",
+            outputTitle: "JSON",
+            settings: options
+        ) { input, options in
+            try PHP2JSONLogic.convert(input, options: options)
         } options: {
-            HStack(spacing: 16) {
-                Toggle("美化输出", isOn: $prettyPrinted)
-                    .toggleStyle(.checkbox)
-            }
-            .font(.callout)
-
-            Text("支持 [] 与 array()、单/双引号字符串、true/false/null、数字、尾随逗号、注释，以及可选的 <?php 与 ?> 包裹。")
-                .font(.caption)
-                .foregroundStyle(.secondary)
+            Toggle("美化输出", isOn: $options.prettyPrinted)
+            HintText("支持 [] 与 array()、注释、尾随逗号，以及可选的 <?php 与 ?> 包裹")
         }
     }
 }

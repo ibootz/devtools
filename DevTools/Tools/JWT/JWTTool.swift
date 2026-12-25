@@ -14,160 +14,93 @@ enum JWTTool {
 }
 
 struct JWTView: View {
-    @State private var token: String = ""
-    @State private var secret: String = ""
-    @State private var now: Date = Date()
+    @State private var token = ""
+    @State private var secret = ""
+
+    private var trimmedToken: String { token.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    private func evaluate(at now: Date) -> (decoded: JWTDecoded?, error: String?) {
+        guard !trimmedToken.isEmpty else { return (nil, nil) }
+        do {
+            return (try JWTLogic.decode(trimmedToken, now: now), nil)
+        } catch {
+            return (nil, error.localizedDescription)
+        }
+    }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            ToolSectionTitle("JWT Token")
-            MonospaceTextEditor(
-                placeholder: "粘贴 JWT，例如 eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...",
-                text: $token,
-                minHeight: 110
-            )
-            HStack(spacing: 8) {
-                PasteButton(text: $token)
-                Button("Clear") { token = "" }
-                Button("Refresh current time") { now = Date() }
-                Spacer()
-                CopyButton(text: token, title: "Copy token")
-            }
+        // 每分钟重算一次，过期与否随时间更新。
+        TimelineView(.everyMinute) { context in
+            content(now: context.date)
+        }
+    }
 
-            ToolSectionTitle("HMAC Secret")
-            TextField("输入 HMAC 密钥（HS256 / HS384 / HS512）", text: $secret)
-                .textFieldStyle(.roundedBorder)
-                .font(.system(.body, design: .monospaced))
-
-            if let message = errorMessage {
-                ErrorBanner(message: message)
-            }
-
-            if let decoded = decodedToken {
-                decodedSections(decoded)
+    private func content(now: Date) -> some View {
+        let result = evaluate(at: now)
+        return VStack(alignment: .leading, spacing: Theme.Spacing.regular) {
+            LineInput("HMAC 密钥", text: $secret, placeholder: "可选，填入后校验 HS256 / HS384 / HS512 签名", isPrimary: false)
+            ToolSplit {
+                CodeInput("JWT", text: $token, placeholder: "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...")
+                VStack(spacing: Theme.Spacing.regular) {
+                    claimsPanel(result.decoded, error: result.error, now: now)
+                    if let decoded = result.decoded {
+                        CodeOutput("Header", text: decoded.headerJSON, minHeight: 100, isPrimary: false)
+                        CodeOutput("Payload", text: decoded.payloadJSON, minHeight: 150)
+                    }
+                }
             }
         }
     }
 
-    // MARK: - 计算结果
-
-    private var trimmedToken: String {
-        token.trimmingCharacters(in: .whitespacesAndNewlines)
-    }
-
-    private var decodeResult: Result<JWTDecoded, JWTError>? {
-        guard !trimmedToken.isEmpty else { return nil }
-        do {
-            return .success(try JWTLogic.decode(trimmedToken, now: now))
-        } catch let error as JWTError {
-            return .failure(error)
-        } catch {
-            return .failure(.malformedToken(error.localizedDescription))
-        }
-    }
-
-    private var decodedToken: JWTDecoded? {
-        if case .success(let value)? = decodeResult { return value }
-        return nil
-    }
-
-    private var errorMessage: String? {
-        if case .failure(let error)? = decodeResult {
-            return error.errorDescription ?? "JWT 解析失败"
-        }
-        return nil
-    }
-
-    private var verification: JWTVerificationResult? {
-        guard decodedToken != nil else { return nil }
-        return try? JWTLogic.verifyHMAC(trimmedToken, secret: secret, now: now)
-    }
-
-    // MARK: - 输出区
-
-    @ViewBuilder
-    private func decodedSections(_ decoded: JWTDecoded) -> some View {
-        ToolSectionTitle("Claims")
-        Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 8) {
-            row("Algorithm (alg)", decoded.algorithm ?? "(missing)")
-            row("Type (typ)", decoded.type ?? "(missing)")
-            row(
-                "Expires (exp)",
-                claimText(decoded.claims.expISO8601, state: decoded.claims.isExpired ? "已过期" : "有效", hasValue: decoded.claims.exp != nil)
-            )
-            row("Issued At (iat)", decoded.claims.iatISO8601 ?? "(none)")
-            row(
-                "Not Before (nbf)",
-                claimText(decoded.claims.nbfISO8601, state: decoded.claims.isNotYetValid ? "尚未生效" : "已生效", hasValue: decoded.claims.nbf != nil)
-            )
-            GridRow(alignment: .firstTextBaseline) {
-                Text("Verification")
-                    .foregroundStyle(.secondary)
-                    .gridColumnAlignment(.trailing)
-                verificationRow
+    private func claimsPanel(_ decoded: JWTDecoded?, error: String?, now: Date) -> some View {
+        Panel("声明与签名") {
+            VStack(spacing: 0) {
+                if let error {
+                    ErrorBanner(message: error).padding(Theme.Spacing.small)
+                } else if let decoded {
+                    ResultRows(items: items(of: decoded), labelWidth: 120)
+                } else {
+                    EmptyHint("粘贴 JWT 后显示算法、有效期与签名状态", systemImage: "key.horizontal").frame(minHeight: 120)
+                }
+            }
+        } accessory: {
+            if let decoded {
+                verificationBadge(now: now)
+                expiryBadge(decoded.claims)
             }
         }
-        .textSelection(.enabled)
+    }
 
-        HStack {
-            ToolSectionTitle("Header")
-            Spacer()
-            CopyButton(text: decoded.headerJSON, title: "Copy")
-        }
-        OutputBox(text: decoded.headerJSON, minHeight: 90)
-
-        HStack {
-            ToolSectionTitle("Payload")
-            Spacer()
-            CopyButton(text: decoded.payloadJSON, title: "Copy")
-        }
-        OutputBox(text: decoded.payloadJSON, minHeight: 110)
-
-        HStack {
-            ToolSectionTitle("Signature (Base64URL)")
-            Spacer()
-            CopyButton(text: decoded.signature, title: "Copy")
-        }
-        OutputBox(text: decoded.signature, minHeight: 40, placeholder: "(empty)")
+    private func items(of decoded: JWTDecoded) -> [ResultItem] {
+        [
+            ResultItem("算法 alg", decoded.algorithm ?? ""),
+            ResultItem("类型 typ", decoded.type ?? ""),
+            ResultItem("签发时间 iat", decoded.claims.iatISO8601 ?? ""),
+            ResultItem("生效时间 nbf", decoded.claims.nbfISO8601 ?? ""),
+            ResultItem("过期时间 exp", decoded.claims.expISO8601 ?? ""),
+            ResultItem("签名", decoded.signature),
+        ]
     }
 
     @ViewBuilder
-    private var verificationRow: some View {
-        if let status = verification?.status(secret: secret) {
-            let (icon, color) = appearance(of: status)
-            HStack(spacing: 6) {
-                Image(systemName: icon)
-                    .foregroundStyle(color)
-                Text(status.message)
-                    .foregroundStyle(color)
-                Spacer()
+    private func expiryBadge(_ claims: JWTClaims) -> some View {
+        if claims.isExpired {
+            StatusBadge(text: "已过期", systemImage: "clock.badge.xmark", color: .red)
+        } else if claims.isNotYetValid {
+            StatusBadge(text: "尚未生效", systemImage: "clock", color: .orange)
+        } else if claims.exp != nil {
+            StatusBadge(text: "未过期", systemImage: "clock.badge.checkmark", color: .green)
+        }
+    }
+
+    @ViewBuilder
+    private func verificationBadge(now: Date) -> some View {
+        if let status = (try? JWTLogic.verifyHMAC(trimmedToken, secret: secret, now: now))?.status(secret: secret) {
+            switch status {
+            case .needsSecret: StatusBadge(text: status.message, systemImage: "key", color: .gray)
+            case .valid: StatusBadge(text: status.message, systemImage: "checkmark.seal.fill", color: .green)
+            case .problem: StatusBadge(text: status.message, systemImage: "exclamationmark.triangle.fill", color: .orange)
             }
-        } else {
-            Text("(none)")
-                .font(.system(.body, design: .monospaced))
-        }
-    }
-
-    private func appearance(of status: JWTVerificationStatus) -> (icon: String, color: Color) {
-        switch status {
-        case .needsSecret: return ("key", .gray)
-        case .valid: return ("checkmark.seal.fill", .green)
-        case .problem: return ("exclamationmark.triangle.fill", .orange)
-        }
-    }
-
-    private func claimText(_ iso: String?, state: String, hasValue: Bool) -> String {
-        guard hasValue, let iso else { return "(none)" }
-        return "\(iso)  (\(state))"
-    }
-
-    private func row(_ label: String, _ value: String) -> some View {
-        GridRow(alignment: .firstTextBaseline) {
-            Text(label)
-                .foregroundStyle(.secondary)
-                .gridColumnAlignment(.trailing)
-            Text(value)
-                .font(.system(.body, design: .monospaced))
         }
     }
 }
