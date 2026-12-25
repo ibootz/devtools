@@ -134,7 +134,7 @@ final class JSONToYAMLTests: XCTestCase {
             "  \"weird\": [\"\", \"  \", \"- x\", \"a: b\", \"#h\", \"yes\", \"007\", \"2024-01-01\", \"foo/bar?x=1&y=2\"]",
             "}"
         ])
-        let original = try JSONFormatterLogic.parse(json)
+        let original = try JSONDocument.parse(json, duplicateKeys: .keepAll)
         let yaml = try JSONToYAMLLogic.convert(json)
         let reparsed = try YAMLToJSONLogic.parseYAML(yaml)
         XCTAssertEqual(reparsed, original)
@@ -147,8 +147,8 @@ final class JSONToYAMLTests: XCTestCase {
             "2024-01-01", "C#", "foo#bar", "foo #bar", "a: b", "a:", "[x]", "{y}",
             "", " ", "line1\nline2", "\t", "中文 😀", "quote \" and \\ slash"
         ]
-        let value: JSONFormatterLogic.Value = .object(values.enumerated().map { index, text in
-            JSONFormatterLogic.Entry(key: "k\(index)", value: .string(text))
+        let value: JSONValue = .object(values.enumerated().map { index, text in
+            JSONMember(key: "k\(index)", value: .string(text))
         })
         let yaml = JSONToYAMLLogic.emit(value)
         XCTAssertEqual(try YAMLToJSONLogic.parseYAML(yaml), value, "YAML:\n\(yaml)")
@@ -158,13 +158,13 @@ final class JSONToYAMLTests: XCTestCase {
 
     func testInvalidJSONThrowsParseError() {
         XCTAssertThrowsError(try JSONToYAMLLogic.convert("{bad")) { error in
-            XCTAssertTrue(error is JSONFormatterLogic.ParseError)
+            XCTAssertTrue(error is JSONParseError)
         }
         XCTAssertThrowsError(try JSONToYAMLLogic.convert("")) { error in
-            XCTAssertTrue(error is JSONFormatterLogic.ParseError)
+            XCTAssertTrue(error is JSONParseError)
         }
         XCTAssertThrowsError(try JSONToYAMLLogic.convert("{\"a\": 1,}")) { error in
-            XCTAssertTrue(error is JSONFormatterLogic.ParseError)
+            XCTAssertTrue(error is JSONParseError)
         }
     }
 }

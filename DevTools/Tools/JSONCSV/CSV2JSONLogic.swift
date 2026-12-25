@@ -50,26 +50,26 @@ enum CSV2JSONLogic {
         let rows = try parse(csv, delimiter: delimiter)
         guard let first = rows.first else { throw CSV2JSONError.emptyInput }
 
-        let result: OrderedJSONValue
+        let result: JSONValue
         if options.hasHeader {
             let headers = uniqueHeaders(first)
-            var objects: [OrderedJSONValue] = []
+            var objects: [JSONValue] = []
             for row in rows.dropFirst() {
-                var members: [OrderedJSONMember] = []
+                var members: [JSONMember] = []
                 for (index, header) in headers.enumerated() {
                     let raw = index < row.count ? row[index] : ""
-                    members.append(OrderedJSONMember(key: header, value: cellValue(raw, inferTypes: options.inferTypes)))
+                    members.append(JSONMember(key: header, value: cellValue(raw, inferTypes: options.inferTypes)))
                 }
                 objects.append(.object(members))
             }
             result = .array(objects)
         } else {
-            let arrays: [OrderedJSONValue] = rows.map { row in
+            let arrays: [JSONValue] = rows.map { row in
                 .array(row.map { cellValue($0, inferTypes: options.inferTypes) })
             }
             result = .array(arrays)
         }
-        return OrderedJSONWriter.serialize(result, pretty: options.prettyPrinted)
+        return JSONDocument.serialize(result, indent: options.prettyPrinted ? "  " : nil)
     }
 
     static func convert(_ csv: String, delimiter: String) throws -> String {
@@ -218,7 +218,7 @@ enum CSV2JSONLogic {
         return result
     }
 
-    static func cellValue(_ raw: String, inferTypes: Bool) -> OrderedJSONValue {
+    static func cellValue(_ raw: String, inferTypes: Bool) -> JSONValue {
         guard inferTypes else { return .string(raw) }
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return .string(raw) }

@@ -13,7 +13,7 @@ final class JSON2CSVTests: XCTestCase {
         XCTAssertEqual(try JSON2CSVLogic.convert(json), "a,b,c\n1,2,\n,3,4\n5,,")
 
         // 列顺序按首次出现顺序，缺失的键输出空单元格
-        let value = try OrderedJSONParser.parse(json)
+        let value = try JSONDocument.parse(json, duplicateKeys: .lastWins)
         let table = try JSON2CSVLogic.makeTable(from: value)
         XCTAssertEqual(table.headers, ["a", "b", "c"])
         XCTAssertEqual(table.rows, [["1", "2", ""], ["", "3", "4"], ["5", "", ""]])
@@ -72,7 +72,7 @@ final class JSON2CSVTests: XCTestCase {
             )
         }
         XCTAssertThrowsError(try JSON2CSVLogic.convert("{bad}")) { error in
-            XCTAssertTrue(error is OrderedJSONError)
+            XCTAssertEqual(error as? JSONParseError, JSONParseError(message: "对象的键必须使用双引号字符串", line: 1, column: 2))
         }
     }
 

@@ -18,9 +18,9 @@ final class JSONFormatterTests: XCTestCase {
         file: StaticString = #filePath,
         line: UInt = #line
     ) {
-        XCTAssertThrowsError(try JSONFormatterLogic.parse(input), file: file, line: line) { error in
-            guard let parseError = error as? JSONFormatterLogic.ParseError else {
-                XCTFail("错误类型应为 JSONFormatterLogic.ParseError，实际为 \(type(of: error))", file: file, line: line)
+        XCTAssertThrowsError(try JSONDocument.parse(input, duplicateKeys: .keepAll), file: file, line: line) { error in
+            guard let parseError = error as? JSONParseError else {
+                XCTFail("错误类型应为 JSONParseError，实际为 \(type(of: error))", file: file, line: line)
                 return
             }
             XCTAssertEqual(parseError.line, expectedLine, file: file, line: line)
@@ -178,9 +178,14 @@ final class JSONFormatterTests: XCTestCase {
         )
 
         // 字符串往返：解析后再格式化，语义保持一致
-        let value = try JSONFormatterLogic.parse("\"a\\nb\\t\\\"c\\\"\\u4e2d\"")
+        let value = try JSONDocument.parse("\"a\\nb\\t\\\"c\\\"\\u4e2d\"", duplicateKeys: .keepAll)
         XCTAssertEqual(value, .string("a\nb\t\"c\"中"))
         XCTAssertEqual(try JSONFormatterLogic.minify("\"a\\nb\\t\\\"c\\\"\\u4e2d\""), "\"a\\nb\\t\\\"c\\\"中\"")
+    }
+
+    func testStringsStartingWithCombiningMark() throws {
+        let input = "{\"\u{0301}k\":\"\u{0301}v\",\"n\":\"a\u{0301}\"}"
+        XCTAssertEqual(try JSONFormatterLogic.minify(input), input)
     }
 
     func testNumberLiteralsPreserved() throws {
@@ -190,23 +195,22 @@ final class JSONFormatterTests: XCTestCase {
 
     func testParseRejectsMalformedStringsAndNumbers() {
         assertParseError("", line: 1, column: 1, message: "意外的输入结束：期望一个 JSON 值")
-        XCTAssertThrowsError(try JSONFormatterLogic.parse("{\"a\":01}"))
-        XCTAssertThrowsError(try JSONFormatterLogic.parse("{\"a\":1,}"))
-        XCTAssertThrowsError(try JSONFormatterLogic.parse("[1,]"))
-        XCTAssertThrowsError(try JSONFormatterLogic.parse("\"a\nb\""))
-        XCTAssertThrowsError(try JSONFormatterLogic.parse("\"abc"))
-        XCTAssertThrowsError(try JSONFormatterLogic.parse("\"\\ud83d\""))
-        XCTAssertThrowsError(try JSONFormatterLogic.parse("{a: 1}"))
-        XCTAssertThrowsError(try JSONFormatterLogic.parse("tru"))
+        XCTAssertThrowsError(try JSONDocument.parse("{\"a\":01}", duplicateKeys: .keepAll))
+        XCTAssertThrowsError(try JSONDocument.parse("{\"a\":1,}", duplicateKeys: .keepAll))
+        XCTAssertThrowsError(try JSONDocument.parse("[1,]", duplicateKeys: .keepAll))
+        XCTAssertThrowsError(try JSONDocument.parse("\"a\nb\"", duplicateKeys: .keepAll))
+        XCTAssertThrowsError(try JSONDocument.parse("\"abc", duplicateKeys: .keepAll))
+        XCTAssertThrowsError(try JSONDocument.parse("\"\\ud83d\"", duplicateKeys: .keepAll))
+        XCTAssertThrowsError(try JSONDocument.parse("{a: 1}", duplicateKeys: .keepAll))
+        XCTAssertThrowsError(try JSONDocument.parse("tru", duplicateKeys: .keepAll))
     }
 
     // MARK: - serialize
 
     func testSerializeValueDirectly() throws {
-        let value = try JSONFormatterLogic.parse("{\"b\":[1,true,null],\"a\":\"x\"}")
-        let options = JSONFormatterLogic.Options(indentStyle: .twoSpaces, sortKeys: true)
+        let value = try JSONDocument.parse("{\"b\":[1,true,null],\"a\":\"x\"}", duplicateKeys: .keepAll)
         XCTAssertEqual(
-            JSONFormatterLogic.serialize(value, options: options),
+            JSONDocument.serialize(value, sortKeys: true),
             lines([
                 "{",
                 "  \"a\": \"x\",",
@@ -219,7 +223,7 @@ final class JSONFormatterTests: XCTestCase {
             ])
         )
         XCTAssertEqual(
-            JSONFormatterLogic.serializeMinified(value, sortKeys: true),
+            JSONDocument.serialize(value, indent: nil, sortKeys: true),
             "{\"a\":\"x\",\"b\":[1,true,null]}"
         )
     }

@@ -82,10 +82,10 @@ final class JSON2PHPTests: XCTestCase {
 
     func testInvalidJSONThrows() throws {
         XCTAssertThrowsError(try JSON2PHPLogic.convert("{bad}")) { error in
-            XCTAssertTrue(error is OrderedJSONError)
+            XCTAssertEqual(error as? JSONParseError, JSONParseError(message: "对象的键必须使用双引号字符串", line: 1, column: 2))
         }
         XCTAssertThrowsError(try JSON2PHPLogic.convert("")) { error in
-            XCTAssertEqual(error as? OrderedJSONError, .emptyInput)
+            XCTAssertEqual(error as? JSONParseError, JSONParseError(message: "意外的输入结束：期望一个 JSON 值", line: 1, column: 1))
         }
     }
 }

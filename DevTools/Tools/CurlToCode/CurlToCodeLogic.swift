@@ -551,8 +551,17 @@ enum CurlToCodeLogic {
         }
     }
 
-    /// 生成各语言通用的双引号字符串字面量（Swift / Python / JS / Go 的转义规则兼容）。
+    /// Python / JS / Go 通用的双引号字符串字面量。
     static func doubleQuotedLiteral(_ text: String) -> String {
+        quoted(text, controlFormat: "\\u%04x")
+    }
+
+    /// Swift 只认 `\u{…}` 形式的 Unicode 转义。
+    static func swiftLiteral(_ text: String) -> String {
+        quoted(text, controlFormat: "\\u{%04x}")
+    }
+
+    private static func quoted(_ text: String, controlFormat: String) -> String {
         var out = "\""
         for scalar in text.unicodeScalars {
             switch scalar {
@@ -563,7 +572,7 @@ enum CurlToCodeLogic {
             case "\t": out += "\\t"
             default:
                 if scalar.value < 0x20 {
-                    out += String(format: "\\u%04x", scalar.value)
+                    out += String(format: controlFormat, scalar.value)
                 } else {
                     out.unicodeScalars.append(scalar)
                 }
@@ -586,18 +595,18 @@ enum CurlToCodeLogic {
             lines.append("}")
             for field in request.formFields {
                 if field.isFile {
-                    lines.append("let fileURL = URL(fileURLWithPath: \(doubleQuotedLiteral(field.value)))")
+                    lines.append("let fileURL = URL(fileURLWithPath: \(swiftLiteral(field.value)))")
                     lines.append("let fileData = try Data(contentsOf: fileURL)")
                     lines.append("appendBody(\"--\\(boundary)\\r\\n\")")
                     let disposition = "Content-Disposition: form-data; name=\"\(field.name)\"; filename=\"\(field.value)\"\r\n\r\n"
-                    lines.append("appendBody(\(doubleQuotedLiteral(disposition)))")
+                    lines.append("appendBody(\(swiftLiteral(disposition)))")
                     lines.append("body.append(fileData)")
                     lines.append("appendBody(\"\\r\\n\")")
                 } else {
                     lines.append("appendBody(\"--\\(boundary)\\r\\n\")")
                     let disposition = "Content-Disposition: form-data; name=\"\(field.name)\"\r\n\r\n"
-                    lines.append("appendBody(\(doubleQuotedLiteral(disposition)))")
-                    lines.append("appendBody(\(doubleQuotedLiteral(field.value + "\r\n")))")
+                    lines.append("appendBody(\(swiftLiteral(disposition)))")
+                    lines.append("appendBody(\(swiftLiteral(field.value + "\r\n")))")
                 }
             }
             lines.append("appendBody(\"--\\(boundary)--\\r\\n\")")
@@ -608,20 +617,20 @@ enum CurlToCodeLogic {
             lines.append("// Note: -k/--insecure was used; URLSession rejects self-signed certificates by default.")
             lines.append("// Configure a URLSessionDelegate to accept the server certificate if needed.")
         }
-        lines.append("var request = URLRequest(url: URL(string: \(doubleQuotedLiteral(request.url)))!)")
-        lines.append("request.httpMethod = \(doubleQuotedLiteral(request.method))")
+        lines.append("var request = URLRequest(url: URL(string: \(swiftLiteral(request.url)))!)")
+        lines.append("request.httpMethod = \(swiftLiteral(request.method))")
         for header in request.headers {
-            lines.append("request.setValue(\(doubleQuotedLiteral(header.value)), forHTTPHeaderField: \(doubleQuotedLiteral(header.name)))")
+            lines.append("request.setValue(\(swiftLiteral(header.value)), forHTTPHeaderField: \(swiftLiteral(header.name)))")
         }
         if let user = request.username {
             let token = Data("\(user):\(request.password ?? "")".utf8).base64EncodedString()
-            lines.append("request.setValue(\(doubleQuotedLiteral("Basic \(token)")), forHTTPHeaderField: \"Authorization\")")
+            lines.append("request.setValue(\(swiftLiteral("Basic \(token)")), forHTTPHeaderField: \"Authorization\")")
         }
         if hasForms {
             lines.append("request.setValue(\"multipart/form-data; boundary=\\(boundary)\", forHTTPHeaderField: \"Content-Type\")")
             lines.append("request.httpBody = body")
         } else if let body = request.body {
-            lines.append("request.httpBody = Data(\(doubleQuotedLiteral(body)).utf8)")
+            lines.append("request.httpBody = Data(\(swiftLiteral(body)).utf8)")
         }
         lines.append("")
         lines.append("let task = URLSession.shared.dataTask(with: request) { data, response, error in")

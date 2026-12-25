@@ -108,7 +108,7 @@ final class YAMLToJSONTests: XCTestCase {
             "    - 2",
             "  - - 3"
         ])
-        let expected: JSONFormatterLogic.Value = .object([
+        let expected: JSONValue = .object([
             .init(
                 key: "matrix",
                 value: .array([
@@ -131,7 +131,7 @@ final class YAMLToJSONTests: XCTestCase {
             "quoted: \"line1\\nline2\\t\\u4e2d\\u6587\"",
             "msg: don't # comment"
         ])
-        let expected: JSONFormatterLogic.Value = .object([
+        let expected: JSONValue = .object([
             .init(key: "title", value: .string("Hello: # world")),
             .init(key: "single", value: .string("it's ok")),
             .init(key: "url", value: .string("https://example.com/a#frag")),
@@ -141,9 +141,24 @@ final class YAMLToJSONTests: XCTestCase {
         XCTAssertEqual(try YAMLToJSONLogic.parseYAML(yaml), expected)
     }
 
+    func testDoubleQuotedSurrogatePairEscapes() throws {
+        XCTAssertEqual(try YAMLToJSONLogic.convert(#""a\ud83d\ude00b""#), "\"a😀b\"")
+        XCTAssertEqual(try YAMLToJSONLogic.convert(#""\U0001F600\u4e2d\x41""#), "\"😀中A\"")
+
+        for invalid in [#""\ud83d""#, #""\ude00""#, #""\ud83dx""#, #""\ud83d\n""#, #""\ud83d\u0041""#, #""\ud83d\ud83d""#, #""\U0000d83d\U0000de00""#] {
+            XCTAssertThrowsError(try YAMLToJSONLogic.convert(invalid), invalid) { error in
+                XCTAssertEqual(
+                    error as? YAMLToJSONLogic.ParseError,
+                    YAMLToJSONLogic.ParseError(message: "无效的 Unicode 码点", line: 1, column: 3),
+                    invalid
+                )
+            }
+        }
+    }
+
     func testFlowCollections() throws {
         let yaml = "key: {a: 1, b: [true, null, \"x, y\"], c: {d: 2}, e: 'q'}\njsonflow: {\"a\":1, \"b\": 2}\n"
-        let expected: JSONFormatterLogic.Value = .object([
+        let expected: JSONValue = .object([
             .init(key: "key", value: .object([
                 .init(key: "a", value: .number("1")),
                 .init(key: "b", value: .array([.bool(true), .null, .string("x, y")])),
@@ -199,7 +214,7 @@ final class YAMLToJSONTests: XCTestCase {
             "",
             "next: 1"
         ])
-        let expected: JSONFormatterLogic.Value = .object([
+        let expected: JSONValue = .object([
             .init(key: "literal", value: .string("line1\nline2\n")),
             .init(key: "folded", value: .string("hello world\nnext\n")),
             .init(key: "stripped", value: .string("no newline")),
@@ -230,7 +245,7 @@ final class YAMLToJSONTests: XCTestCase {
             "o: []",
             "p: {}"
         ])
-        let expected: JSONFormatterLogic.Value = .object([
+        let expected: JSONValue = .object([
             .init(key: "a", value: .null),
             .init(key: "b", value: .null),
             .init(key: "c", value: .bool(true)),

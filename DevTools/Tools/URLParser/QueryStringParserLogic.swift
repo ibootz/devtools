@@ -206,34 +206,34 @@ enum QueryStringParserLogic {
     // MARK: - 结构化 JSON
 
     static func json(_ parsed: ParsedURL, prettyPrinted: Bool = true) -> String {
-        let members: [OrderedJSONMember] = [
+        let members: [JSONMember] = [
             optionalStringMember("scheme", parsed.scheme),
             optionalStringMember("username", parsed.username),
             optionalStringMember("password", parsed.password),
             optionalStringMember("host", parsed.host),
-            OrderedJSONMember(key: "port", value: parsed.port.map { .number(String($0)) } ?? .null),
-            OrderedJSONMember(key: "path", value: .string(parsed.path)),
+            JSONMember(key: "port", value: parsed.port.map { .number(String($0)) } ?? .null),
+            JSONMember(key: "path", value: .string(parsed.path)),
             optionalStringMember("fragment", parsed.fragment),
-            OrderedJSONMember(key: "query", value: .object(parsed.groupedQuery.map { group in
-                OrderedJSONMember(key: group.name, value: .array(group.values.map { .string($0) }))
+            JSONMember(key: "query", value: .object(parsed.groupedQuery.map { group in
+                JSONMember(key: group.name, value: .array(group.values.map { .string($0) }))
             })),
-            OrderedJSONMember(key: "queryItems", value: .array(parsed.queryItems.map { item in
+            JSONMember(key: "queryItems", value: .array(parsed.queryItems.map { item in
                 .object([
-                    OrderedJSONMember(key: "name", value: .string(item.name)),
-                    OrderedJSONMember(key: "value", value: .string(item.value)),
+                    JSONMember(key: "name", value: .string(item.name)),
+                    JSONMember(key: "value", value: .string(item.value)),
                 ])
             })),
         ]
-        return OrderedJSONWriter.serialize(.object(members), pretty: prettyPrinted)
+        return JSONDocument.serialize(.object(members), indent: prettyPrinted ? "  " : nil)
     }
 
     // MARK: - 内部工具
 
-    private static func optionalStringMember(_ key: String, _ value: String?) -> OrderedJSONMember {
+    private static func optionalStringMember(_ key: String, _ value: String?) -> JSONMember {
         if let value {
-            return OrderedJSONMember(key: key, value: .string(value))
+            return JSONMember(key: key, value: .string(value))
         }
-        return OrderedJSONMember(key: key, value: .null)
+        return JSONMember(key: key, value: .null)
     }
 
     private static func splitAuthorityAndPath(_ text: String) -> (authority: String, path: String) {
