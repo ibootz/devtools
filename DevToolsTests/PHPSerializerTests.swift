@@ -67,11 +67,23 @@ final class PHPSerializerTests: XCTestCase {
     func testNumbers() throws {
         XCTAssertEqual(
             try PHPSerializerLogic.serialize(#"[1e3,1e20,9223372036854775807,9223372036854775808,-0,0]"#),
-            #"a:6:{i:0;d:1000.0;i:1;d:1e+20;i:2;i:9223372036854775807;i:3;d:9.223372036854776e+18;i:4;i:0;i:5;i:0;}"#
+            #"a:6:{i:0;d:1000;i:1;d:1.0E+20;i:2;i:9223372036854775807;i:3;d:9.223372036854776E+18;i:4;i:0;i:5;i:0;}"#
         )
         XCTAssertEqual(try PHPSerializerLogic.serializeNumber("42"), "i:42;")
         XCTAssertEqual(try PHPSerializerLogic.serializeNumber("-7"), "i:-7;")
         XCTAssertEqual(try PHPSerializerLogic.serializeNumber("1.5"), "d:1.5;")
+    }
+
+    /// 期望值取自 PHP 8.4 的 `serialize()`。
+    func testFloatsAreWrittenLikePHP() throws {
+        let expected = [
+            "1e15": "1000000000000000", "1e17": "1.0E+17", "123456789012345680.0": "1.2345678901234568E+17",
+            "1.5e-7": "1.5E-7", "0.0001": "0.0001", "0.00001": "1.0E-5", "-0.0": "-0",
+            "1.25e20": "1.25E+20", "123456789012345.6": "123456789012345.6", "0.30000000000000004": "0.30000000000000004",
+        ]
+        for (json, text) in expected {
+            XCTAssertEqual(try PHPSerializerLogic.serializeNumber(json), "d:\(text);", json)
+        }
     }
 
     func testTopLevelScalarsAndErrors() throws {

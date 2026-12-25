@@ -99,6 +99,28 @@ enum PHPSerializerLogic {
         guard let doubleValue = Double(raw), doubleValue.isFinite else {
             throw SerializeError.invalidNumber(raw)
         }
-        return "d:\(String(doubleValue));"
+        return "d:\(phpText(doubleValue));"
+    }
+
+    /// 与 PHP 的 `serialize_precision=-1` 写法一致：取能还原的最短数字，整数值不带小数点，
+    /// 小数点位置在 -3...17 之外时用 `1.0E+20` 形式。
+    private static func phpText(_ value: Double) -> String {
+        let sign = value.sign == .minus ? "-" : ""
+        guard value != 0 else { return sign + "0" }
+        let parts = String(value.magnitude).split(separator: "e")
+        let mantissa = parts[0].split(separator: ".")
+        let exponent = parts.count > 1 ? Int(parts[1]) ?? 0 : 0
+        let allDigits = mantissa.joined()
+        let digits = String(allDigits.drop { $0 == "0" }.reversed().drop { $0 == "0" }.reversed())
+        /// 值等于 0.digits × 10^point。
+        let point = mantissa[0].count + exponent - allDigits.prefix { $0 == "0" }.count
+
+        guard (-3...17).contains(point) else {
+            let fraction = digits.count > 1 ? String(digits.dropFirst()) : "0"
+            return "\(sign)\(digits.prefix(1)).\(fraction)E\(point > 0 ? "+" : "-")\(abs(point - 1))"
+        }
+        if point <= 0 { return sign + "0." + String(repeating: "0", count: -point) + digits }
+        if digits.count <= point { return sign + digits + String(repeating: "0", count: point - digits.count) }
+        return "\(sign)\(digits.prefix(point)).\(digits.dropFirst(point))"
     }
 }
