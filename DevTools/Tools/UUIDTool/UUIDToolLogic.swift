@@ -181,6 +181,9 @@ enum UUIDToolLogic {
     /// UUID 纪元（1582-10-15T00:00:00Z）与 Unix 纪元相差的毫秒数。
     private static let uuidEpochOffsetMilliseconds: Int64 = 12_219_292_800_000
 
+    /// 48 位毫秒时间戳的最大值。
+    private static let maxTimestampMilliseconds: Int64 = 0xFFFF_FFFF_FFFF
+
     // MARK: - 批量生成
 
     /// 单次批量生成允许的数量。
@@ -231,9 +234,9 @@ enum UUIDToolLogic {
         node: [UInt8]? = nil,
         random: RandomSource = .secure
     ) throws -> String {
-        let unixMillis = Int64((timestamp.timeIntervalSince1970 * 1000).rounded(.down))
+        let unixMillis = try unixMilliseconds(timestamp)
         let epochMillis = unixMillis + uuidEpochOffsetMilliseconds
-        guard epochMillis >= 0, epochMillis <= Int64(0xFFFF_FFFF_FFFF) else {
+        guard epochMillis >= 0, epochMillis <= maxTimestampMilliseconds else {
             throw UUIDToolError.timestampOutOfRange
         }
         let ticks = UInt64(epochMillis) * 10_000
@@ -253,7 +256,7 @@ enum UUIDToolLogic {
             sequence = UInt16((UInt16(bytes[0]) << 8) | UInt16(bytes[1])) & 0x3FFF
         }
 
-        let nodeBytes: [UInt8]
+        var nodeBytes: [UInt8]
         if let node = node {
             guard node.count == 6 else {
                 throw UUIDToolError.invalidNodeLength(node.count)
@@ -261,6 +264,8 @@ enum UUIDToolLogic {
             nodeBytes = node
         } else {
             nodeBytes = random.bytes(6)
+            // RFC 9562 §6.10：随机 node 必须置多播位，避免与真实 MAC 地址冲突
+            nodeBytes[0] |= 0x01
         }
 
         var bytes: [UInt8] = [
@@ -319,8 +324,8 @@ enum UUIDToolLogic {
 
     /// 生成 ULID：48 位毫秒时间戳 + 80 位随机数，共 26 个 Crockford Base32 字符（大写）。
     static func ulid(timestamp: Date = Date(), random: RandomSource = .secure) throws -> String {
-        let millis = Int64((timestamp.timeIntervalSince1970 * 1000).rounded(.down))
-        guard millis >= 0, millis <= Int64(0xFFFF_FFFF_FFFF) else {
+        let millis = try unixMilliseconds(timestamp)
+        guard millis >= 0, millis <= maxTimestampMilliseconds else {
             throw UUIDToolError.timestampOutOfRange
         }
         let value = UInt64(millis)
@@ -339,7 +344,8 @@ enum UUIDToolLogic {
         if trimmed.isEmpty { throw UUIDToolError.emptyInput }
         let upper = trimmed.uppercased()
         let chars = Array(upper)
-        guard chars.count == 26 else {
+        // ı、ſ 等字符大写后会变成 ASCII 字母，须在原文上判断
+        guard chars.count == 26, trimmed.utf8.allSatisfy({ $0 < 0x80 }) else {
             throw UUIDToolError.invalidULID(trimmed)
         }
         var values: [UInt8] = []
@@ -548,6 +554,15 @@ enum UUIDToolLogic {
 
     // MARK: - 内部工具
 
+    /// 向下取整到毫秒；先在 Double 上判断范围，避免转 Int64 时崩溃。
+    private static func unixMilliseconds(_ date: Date) throws -> Int64 {
+        let value = (date.timeIntervalSince1970 * 1000).rounded(.down)
+        guard value.magnitude <= Double(maxTimestampMilliseconds) else {
+            throw UUIDToolError.timestampOutOfRange
+        }
+        return Int64(value)
+    }
+
     private static func parseUUIDBytes(_ input: String) throws -> [UInt8] {
         let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.isEmpty { throw UUIDToolError.emptyInput }
@@ -617,19 +632,14 @@ enum UUIDToolLogic {
     }
 
     private static func hexValue(of character: Character) -> UInt8? {
-        for scalar in character.unicodeScalars {
-            switch scalar.value {
-            case 48...57:
-                return UInt8(scalar.value - 48)
-            case 65...70:
-                return UInt8(scalar.value - 55)
-            case 97...102:
-                return UInt8(scalar.value - 87)
-            default:
-                return nil
-            }
+        // 带组合附加符的字符 asciiValue 为 nil
+        guard let byte = character.asciiValue else { return nil }
+        switch byte {
+        case 48...57: return byte - 48
+        case 65...70: return byte - 55
+        case 97...102: return byte - 87
+        default: return nil
         }
-        return nil
     }
 
     private static func crockfordValue(of character: Character) -> UInt8? {

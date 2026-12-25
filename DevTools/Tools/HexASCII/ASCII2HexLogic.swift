@@ -48,18 +48,21 @@ struct ASCII2HexOptions: Equatable {
 /// 纯函数：文本 → 十六进制字符串（按 UTF-8 字节转换）。
 enum ASCII2HexLogic {
 
-    static func encode(_ text: String, options: ASCII2HexOptions = ASCII2HexOptions()) -> String {
-        let bytes = Array(text.utf8)
-        guard !bytes.isEmpty else { return "" }
-        let isUppercase = options.letterCase == .uppercase
-        let separator = options.separator.value
+    private static let uppercaseDigits = Array("0123456789ABCDEF".utf8)
+    private static let lowercaseDigits = Array("0123456789abcdef".utf8)
 
-        var parts: [String] = []
-        parts.reserveCapacity(bytes.count)
-        for byte in bytes {
-            parts.append(hexByte(byte, uppercase: isUppercase))
+    static func encode(_ text: String, options: ASCII2HexOptions = ASCII2HexOptions()) -> String {
+        let digits = options.letterCase == .uppercase ? uppercaseDigits : lowercaseDigits
+        let separator = Array(options.separator.value.utf8)
+
+        var output: [UInt8] = []
+        output.reserveCapacity(text.utf8.count * (2 + separator.count))
+        for byte in text.utf8 {
+            if !output.isEmpty { output.append(contentsOf: separator) }
+            output.append(digits[Int(byte >> 4)])
+            output.append(digits[Int(byte & 0x0F)])
         }
-        return parts.joined(separator: separator)
+        return String(decoding: output, as: UTF8.self)
     }
 
     static func encode(
@@ -74,15 +77,5 @@ enum ASCII2HexLogic {
                 letterCase: uppercase ? .uppercase : .lowercase
             )
         )
-    }
-
-    private static func hexByte(_ byte: UInt8, uppercase: Bool) -> String {
-        let digits: [Character] = uppercase
-            ? Array("0123456789ABCDEF")
-            : Array("0123456789abcdef")
-        var result = ""
-        result.append(digits[Int(byte >> 4)])
-        result.append(digits[Int(byte & 0x0F)])
-        return result
     }
 }

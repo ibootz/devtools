@@ -62,15 +62,14 @@ enum BackslashEscapeLogic {
                 output += "\\f"
             default:
                 if value < 0x20 {
-                    output += String(format: "\\u%04x", value)
+                    appendUnicodeEscape(value, to: &output)
                 } else if options.escapeUnicodeNonASCII && value > 0x7F {
                     if value <= 0xFFFF {
-                        output += String(format: "\\u%04x", value)
+                        appendUnicodeEscape(value, to: &output)
                     } else {
                         let adjusted = value - 0x10000
-                        let high = 0xD800 + (adjusted >> 10)
-                        let low = 0xDC00 + (adjusted & 0x3FF)
-                        output += String(format: "\\u%04x\\u%04x", high, low)
+                        appendUnicodeEscape(0xD800 + (adjusted >> 10), to: &output)
+                        appendUnicodeEscape(0xDC00 + (adjusted & 0x3FF), to: &output)
                     }
                 } else {
                     output.unicodeScalars.append(scalar)
@@ -78,6 +77,16 @@ enum BackslashEscapeLogic {
             }
         }
         return output
+    }
+
+    private static let hexDigits = Array("0123456789abcdef".unicodeScalars)
+
+    /// 追加 `\uXXXX`（小写十六进制）。`value` 不超过 0xFFFF。
+    private static func appendUnicodeEscape(_ value: UInt32, to output: inout String) {
+        output += "\\u"
+        for shift in [12, 8, 4, 0] as [UInt32] {
+            output.unicodeScalars.append(hexDigits[Int((value >> shift) & 0xF)])
+        }
     }
 
     // MARK: - 反转义

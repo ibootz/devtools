@@ -190,7 +190,7 @@ enum StringInspectLogic {
         guard let data = try? Base64Decoding.decode(text, allowsExcessPadding: true) else {
             throw StringInspectError.invalidBase64
         }
-        guard let decoded = String(data: data, encoding: .utf8) else {
+        guard let decoded = String(strictUTF8: data) else {
             throw StringInspectError.invalidUTF8
         }
         return decoded

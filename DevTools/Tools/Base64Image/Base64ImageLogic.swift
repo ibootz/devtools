@@ -181,7 +181,7 @@ enum Base64ImageLogic {
         var payload = trimmed
         var declaredMime: String?
 
-        if trimmed.lowercased().hasPrefix("data:") {
+        if trimmed.prefix(5).lowercased() == "data:" {
             guard let comma = trimmed.firstIndex(of: ",") else {
                 throw Base64ImageError.invalidBase64
             }

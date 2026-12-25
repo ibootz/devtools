@@ -287,4 +287,45 @@ final class UUIDToolTests: XCTestCase {
             XCTAssertEqual(error as? UUIDToolError, .timestampOutOfRange)
         }
     }
+
+    func testUUIDv1RandomNodeSetsMulticastBit() throws {
+        // RFC 4122 §4.5 / RFC 9562 §6.10：随机 node 首字节最低位必须置 1
+        let uuid = try UUIDToolLogic.uuidV1(random: .constant(0xAA))
+        XCTAssertEqual(try UUIDToolLogic.decodeUUID(uuid).node, "ab:aa:aa:aa:aa:aa")
+        // 调用方显式给出的 node 原样使用
+        let explicit = try UUIDToolLogic.uuidV1(node: [0xAA, 1, 2, 3, 4, 5])
+        XCTAssertEqual(try UUIDToolLogic.decodeUUID(explicit).node, "aa:01:02:03:04:05")
+    }
+
+    func testExtremeTimestampsThrowInsteadOfTrapping() {
+        for seconds in [1e300, -1e300, 1e19, -1e19, .infinity, .nan] {
+            let date = Date(timeIntervalSince1970: seconds)
+            XCTAssertThrowsError(try UUIDToolLogic.uuidV1(timestamp: date)) { error in
+                XCTAssertEqual(error as? UUIDToolError, .timestampOutOfRange)
+            }
+            XCTAssertThrowsError(try UUIDToolLogic.ulid(timestamp: date)) { error in
+                XCTAssertEqual(error as? UUIDToolError, .timestampOutOfRange)
+            }
+            XCTAssertThrowsError(try UUIDToolLogic.objectID(timestamp: date)) { error in
+                XCTAssertEqual(error as? UUIDToolError, .timestampOutOfRange)
+            }
+        }
+    }
+
+    func testDecodeRejectsLookalikeCharacters() {
+        let combiningHex = String(repeating: "0", count: 31) + "0\u{0301}"
+        XCTAssertThrowsError(try UUIDToolLogic.decodeUUID(combiningHex)) { error in
+            XCTAssertEqual(error as? UUIDToolError, .invalidUUID(combiningHex))
+        }
+        let combiningObjectID = String(repeating: "0", count: 23) + "0\u{0301}"
+        XCTAssertThrowsError(try UUIDToolLogic.decodeObjectID(combiningObjectID)) { error in
+            XCTAssertEqual(error as? UUIDToolError, .invalidObjectID(combiningObjectID))
+        }
+        // ı（U+0131）大写后是 I、ſ（U+017F）大写后是 S，都不在 Crockford 字母表里
+        for text in [String(repeating: "\u{0131}", count: 26), "0" + String(repeating: "\u{017F}", count: 25)] {
+            XCTAssertThrowsError(try UUIDToolLogic.decodeULID(text)) { error in
+                XCTAssertEqual(error as? UUIDToolError, .invalidULID(text))
+            }
+        }
+    }
 }

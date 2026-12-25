@@ -1,3 +1,4 @@
+import CryptoKit
 import XCTest
 @testable import DevTools
 
@@ -172,5 +173,46 @@ final class NumberBaseTests: XCTestCase {
         XCTAssertThrowsError(try NumberBaseLogic.convert("0b10", fromBase: 16, toBase: 10)) { error in
             XCTAssertEqual(error as? NumberBaseError, .prefixMismatch("0b", base: 16))
         }
+    }
+
+    func testCombiningMarkIsNotADigit() {
+        XCTAssertThrowsError(try NumberBaseLogic.convert("1\u{0301}", fromBase: 10, toBase: 2)) { error in
+            XCTAssertEqual(error as? NumberBaseError, .invalidDigit("1\u{0301}", base: 10))
+        }
+        XCTAssertThrowsError(try NumberBaseLogic.convert("1e\u{0301}", fromBase: 16, toBase: 10)) { error in
+            XCTAssertEqual(error as? NumberBaseError, .invalidDigit("e\u{0301}", base: 16))
+        }
+    }
+
+    func testThousandsOfDigitsMatchReference() throws {
+        func digest(_ text: String) -> String {
+            SHA256.hash(data: Data(text.utf8)).map { String(format: "%02x", $0) }.joined()
+        }
+        // 期望值为 python3 大整数转换结果的 SHA-256
+        let decimal = String(repeating: "1234567890", count: 600)
+        let expected = [
+            2: "d18d2f032e5c61dc9d747b6c7a39921186889e90dfdb31a3deff17759bda8ba2",
+            8: "3cc8a31014b96bc978bde68ced1a4923c3a4772d1372d5542967425cc66f0148",
+            16: "e6bf27653bdf988671529b99dabdcd48a46c308367d5f032659567dcd1779d4d",
+            36: "2114ed02cf9ba6e961834823152649fa0645b1436007913948ff10aaf3959711",
+        ]
+        for (base, hash) in expected {
+            let converted = try NumberBaseLogic.convert(decimal, fromBase: 10, toBase: base)
+            XCTAssertEqual(digest(converted), hash, "10 → \(base)")
+            XCTAssertEqual(try NumberBaseLogic.convert(converted, fromBase: base, toBase: 10), decimal, "\(base) → 10")
+        }
+        XCTAssertEqual(
+            digest(try NumberBaseLogic.convert(String(repeating: "f0e1d2c3", count: 700), fromBase: 16, toBase: 10)),
+            "fb250c74b87ba06609f7a841c55f46d8c5f67014dd1100cffa9049b83e9c3ce1"
+        )
+        XCTAssertEqual(
+            digest(try NumberBaseLogic.convert(String(repeating: "9", count: 5000), fromBase: 10, toBase: 16)),
+            "67607b068d938978312003fa009e2b4198b5ec909c8eefff4114a3bc18ec5bf4"
+        )
+        // 高位为 1、其余全 0：中间各段都是 0，补零最容易出错
+        XCTAssertEqual(
+            try NumberBaseLogic.convert("1" + String(repeating: "0", count: 4000), fromBase: 16, toBase: 2),
+            "1" + String(repeating: "0", count: 16000)
+        )
     }
 }

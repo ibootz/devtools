@@ -66,4 +66,9 @@ final class Hex2ASCIITests: XCTestCase {
             }
         }
     }
+
+    func testDecodeKeepsLeadingByteOrderMark() throws {
+        XCTAssertEqual(Array(try Hex2ASCIILogic.decode("EF BB BF 41").utf8), [0xEF, 0xBB, 0xBF, 0x41])
+        XCTAssertEqual(Array(try Hex2ASCIILogic.decode("EFBBBF").utf8), [0xEF, 0xBB, 0xBF])
+    }
 }

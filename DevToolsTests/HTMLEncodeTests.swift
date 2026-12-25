@@ -103,4 +103,12 @@ final class HTMLEncodeTests: XCTestCase {
             XCTAssertEqual(HTMLEncodeLogic.decode(encoded), sample)
         }
     }
+
+    func testDecodeKeepsSignedNumericReferences() {
+        // HTML 数字字符引用只能由数字组成，带正负号的是格式不完整的实体
+        for text in ["&#+65;", "&#x+41;", "&#X+41;", "&#-0;", "&#x-0;"] {
+            XCTAssertEqual(HTMLEncodeLogic.decode(text), text)
+        }
+        XCTAssertEqual(HTMLEncodeLogic.decode("&#00065;&#X41;"), "AA")
+    }
 }

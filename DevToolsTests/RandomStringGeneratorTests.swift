@@ -198,4 +198,14 @@ final class RandomStringGeneratorTests: XCTestCase {
             XCTAssertEqual(error as? RandomStringGeneratorError, .noCharacterPool)
         }
     }
+
+    func testSplitMix64ReferenceVector() {
+        // 种子 1234567 的公开参考序列
+        var rng = RandomStringRNG(seed: 1_234_567)
+        let expected: [UInt64] = [
+            6_457_827_717_110_365_317, 3_203_168_211_198_807_973, 9_817_491_932_198_370_423,
+            4_593_380_528_125_082_431, 16_408_922_859_458_223_821,
+        ]
+        XCTAssertEqual((0..<5).map { _ in rng.next() }, expected)
+    }
 }
