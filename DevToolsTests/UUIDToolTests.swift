@@ -67,6 +67,54 @@ final class UUIDToolTests: XCTestCase {
 
     // MARK: - 解码
 
+    func testGenerateDispatchesEachKind() throws {
+        func one(_ kind: UUIDGenerateKind) throws -> String {
+            let values = try UUIDToolLogic.generate(kind, count: 1, name: "python.org", random: .constant(0xFF))
+            XCTAssertEqual(values.count, 1)
+            return try XCTUnwrap(values.first)
+        }
+        XCTAssertEqual(try UUIDToolLogic.decodeUUID(one(.uuidV1)).version, 1)
+        XCTAssertEqual(try one(.uuidV3), "6fa459ea-ee8a-3ca4-894e-db77e160355e")
+        XCTAssertEqual(try one(.uuidV4), "ffffffff-ffff-4fff-bfff-ffffffffffff")
+        XCTAssertEqual(try one(.uuidV5), "886313e1-3b8a-5372-9b90-0c9aee199e5d")
+        XCTAssertEqual(try UUIDToolLogic.decodeULID(one(.ulid)).randomness, "ZZZZZZZZZZZZZZZZ")
+        XCTAssertEqual(try one(.nanoID), try UUIDToolLogic.nanoID(random: .constant(0xFF)))
+        guard case .objectID = try UUIDToolLogic.decode(one(.objectID)) else {
+            return XCTFail("应生成 ObjectID")
+        }
+    }
+
+    func testGenerateClampsCount() throws {
+        for (requested, expected) in [(-5, 1), (0, 1), (1, 1), (3, 3), (100, 100), (101, 100)] {
+            XCTAssertEqual(try UUIDToolLogic.generate(.uuidV4, count: requested).count, expected)
+        }
+        // 每一项独立生成
+        XCTAssertEqual(Set(try UUIDToolLogic.generate(.uuidV4, count: 100)).count, 100)
+    }
+
+    func testGenerateUppercaseOnlyAffectsUUID() throws {
+        for kind in UUIDGenerateKind.allCases {
+            let value = try XCTUnwrap(
+                UUIDToolLogic.generate(kind, count: 1, uppercase: true, name: "x", random: .constant(0x1B)).first
+            )
+            switch kind {
+            case .uuidV1, .uuidV3, .uuidV4, .uuidV5, .ulid:
+                XCTAssertEqual(value, value.uppercased(), kind.title)
+            case .nanoID, .objectID:
+                XCTAssertNotEqual(value, value.uppercased(), kind.title)
+            }
+        }
+    }
+
+    func testGenerateErrors() {
+        XCTAssertThrowsError(try UUIDToolLogic.generate(.uuidV5, count: 2, name: "")) { error in
+            XCTAssertEqual(error as? UUIDToolError, .emptyName)
+        }
+        XCTAssertThrowsError(try UUIDToolLogic.generate(.uuidV3, count: 2, namespace: "bad", name: "x")) { error in
+            XCTAssertEqual(error as? UUIDToolError, .invalidUUID("bad"))
+        }
+    }
+
     func testDecodeUUIDv1Fields() throws {
         let decoded = try UUIDToolLogic.decodeUUID("2A4C83D8-045F-11EB-9833-D3E52D6B40EA")
         XCTAssertEqual(decoded.normalized, "2a4c83d8-045f-11eb-9833-d3e52d6b40ea")

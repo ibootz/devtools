@@ -90,6 +90,12 @@ struct Base64ImageDecodeResult: Equatable {
     var byteCount: Int
 }
 
+/// 解码结果与由它建出的图片。
+struct Base64ImageDecodedImage {
+    var result: Base64ImageDecodeResult
+    var image: Result<NSImage, Base64ImageError>
+}
+
 enum Base64ImageError: LocalizedError, Equatable {
     case emptyInput
     case invalidBase64
@@ -193,52 +199,10 @@ enum Base64ImageLogic {
             payload = String(trimmed[trimmed.index(after: comma)...])
         }
 
-        let cleaned = payload.filter { !$0.isWhitespace }
-        guard !cleaned.isEmpty else { throw Base64ImageError.emptyInput }
-
-        let alphabet = Set("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/=")
-        var normalized = ""
-        normalized.reserveCapacity(cleaned.count + 3)
-        for character in cleaned {
-            let mapped: Character
-            switch character {
-            case "-": mapped = "+"
-            case "_": mapped = "/"
-            default: mapped = character
-            }
-            guard alphabet.contains(mapped) else {
-                throw Base64ImageError.invalidBase64
-            }
-            normalized.append(mapped)
-        }
-
-        if let firstPad = normalized.firstIndex(of: "=") {
-            let padding = normalized[firstPad...]
-            guard padding.allSatisfy({ $0 == "=" }) else {
-                throw Base64ImageError.invalidBase64
-            }
-            let dataCount = normalized.distance(from: normalized.startIndex, to: firstPad)
-            let padCount = normalized.distance(from: firstPad, to: normalized.endIndex)
-            guard padCount <= 2, dataCount % 4 != 1 else {
-                throw Base64ImageError.invalidBase64
-            }
-            let required = (4 - dataCount % 4) % 4
-            guard padCount == required else {
-                throw Base64ImageError.invalidBase64
-            }
-        } else {
-            let remainder = normalized.count % 4
-            guard remainder != 1 else {
-                throw Base64ImageError.invalidBase64
-            }
-            if remainder > 0 {
-                normalized += String(repeating: "=", count: 4 - remainder)
-            }
-        }
-
-        guard let data = Data(base64Encoded: normalized), !data.isEmpty else {
+        guard let data = try? Base64Decoding.decode(payload) else {
             throw Base64ImageError.invalidBase64
         }
+        guard !data.isEmpty else { throw Base64ImageError.emptyInput }
 
         let type = detectImageType(data: data)
         let canonicalBase64 = data.base64EncodedString()
@@ -294,16 +258,17 @@ enum Base64ImageLogic {
         )
     }
 
-    /// 把 Base64 / data URL 解码为 NSImage。
+    /// 把 Base64 / data URL 解码为元数据与图片。输入不是合法 Base64 时抛错；
+    /// 字节能解但不是图片时不抛错，元数据照常返回，`image` 为 `.failure(.invalidImageData)`。
     @MainActor
-    static func decodeToImage(_ input: String) throws -> NSImage {
+    static func decodeToImage(_ input: String) throws -> Base64ImageDecodedImage {
         let result = try decodeBase64(input)
         guard let image = NSImage(data: result.data),
               image.size.width > 0,
               image.size.height > 0 else {
-            throw Base64ImageError.invalidImageData
+            return Base64ImageDecodedImage(result: result, image: .failure(.invalidImageData))
         }
-        return image
+        return Base64ImageDecodedImage(result: result, image: .success(image))
     }
 
     @MainActor

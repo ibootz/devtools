@@ -62,8 +62,7 @@ enum CertDecoderLogic {
         }
 
         // 无 PEM 头时先按裸 Base64 尝试（DER 的 Base64 文本）。
-        let compact = trimmed.filter { !$0.isWhitespace }
-        if let base64Data = Data(base64Encoded: compact), !base64Data.isEmpty,
+        if let base64Data = try? Base64Decoding.decode(trimmed, allowsExcessPadding: true),
            let decoded = try? decode(der: base64Data) {
             return decoded
         }
@@ -97,9 +96,9 @@ enum CertDecoderLogic {
         let afterBegin = input[beginRange.upperBound...]
         guard let endRange = afterBegin.range(of: endMarker) else { return nil }
         let body = afterBegin[..<endRange.lowerBound]
-        let base64 = body.filter { !$0.isWhitespace }
-        guard !base64.isEmpty else { return nil }
-        return Data(base64Encoded: String(base64))
+        guard let der = try? Base64Decoding.decode(String(body), allowsExcessPadding: true),
+              !der.isEmpty else { return nil }
+        return der
     }
 
     // MARK: - 基于 Security 框架提取字段

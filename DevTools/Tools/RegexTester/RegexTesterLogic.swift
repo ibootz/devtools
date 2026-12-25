@@ -122,6 +122,37 @@ enum RegexTesterLogic {
         return items
     }
 
+    // MARK: - 匹配报告
+
+    /// 报告默认最多列出的匹配数。
+    static let maxReportedMatches = 200
+
+    /// 把匹配项写成可读文本，每个匹配一行、其捕获组缩进列在下方；超过 `limit` 时截断并注明总数。
+    static func report(for matches: [RegexMatchItem], limit: Int = maxReportedMatches) -> String {
+        var lines: [String] = []
+        for match in matches.prefix(limit) {
+            lines.append("#\(match.index + 1)  位置 \(match.range.location) 长度 \(match.range.length)  \"\(escape(match.text))\"")
+            for group in match.groups {
+                if let text = group.text, let range = group.range {
+                    lines.append("    捕获组 \(group.index): \"\(escape(text))\"  位置 \(range.location) 长度 \(range.length)")
+                } else {
+                    lines.append("    捕获组 \(group.index): 未匹配")
+                }
+            }
+        }
+        if matches.count > limit {
+            lines.append("…… 共 \(matches.count) 个匹配，仅显示前 \(limit) 个")
+        }
+        return lines.joined(separator: "\n")
+    }
+
+    private static func escape(_ text: String) -> String {
+        text.replacingOccurrences(of: "\\", with: "\\\\")
+            .replacingOccurrences(of: "\n", with: "\\n")
+            .replacingOccurrences(of: "\r", with: "\\r")
+            .replacingOccurrences(of: "\t", with: "\\t")
+    }
+
     // MARK: - 替换
 
     /// 按模板替换全部匹配（模板语法同 NSRegularExpression：$0 为整段匹配，$1 为第一个捕获组）。

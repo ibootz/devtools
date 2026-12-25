@@ -111,6 +111,9 @@ final class StringInspectTests: XCTestCase {
         XCTAssertEqual(try StringInspectLogic.base64Decode("5L2g5aW9"), "你好")
         XCTAssertEqual(try StringInspectLogic.base64Decode("aGVs bG8=\n"), "hello")
         XCTAssertEqual(try StringInspectLogic.base64Decode(""), "")
+        // 缺失或多余的填充都能解
+        XCTAssertEqual(try StringInspectLogic.base64Decode("aGVsbG8"), "hello")
+        XCTAssertEqual(try StringInspectLogic.base64Decode("aGVsbG8=="), "hello")
 
         XCTAssertThrowsError(try StringInspectLogic.base64Decode("!!!")) { error in
             XCTAssertEqual(error as? StringInspectError, .invalidBase64)

@@ -22,8 +22,6 @@ struct RegexTesterView: View {
     @State private var result: RegexTestResult?
     @State private var errorMessage: String?
 
-    private let maxDisplayedMatches = 200
-
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             patternSection
@@ -98,7 +96,7 @@ struct RegexTesterView: View {
                 .font(.callout)
                 .foregroundStyle(result.matches.isEmpty ? Color.secondary : Color.primary)
             OutputBox(
-                text: formattedMatches(result),
+                text: RegexTesterLogic.report(for: result.matches),
                 minHeight: 120,
                 placeholder: "没有匹配项"
             )
@@ -139,32 +137,5 @@ struct RegexTesterView: View {
             result = nil
             errorMessage = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
         }
-    }
-
-    private func formattedMatches(_ result: RegexTestResult) -> String {
-        guard !result.matches.isEmpty else { return "" }
-        var lines: [String] = []
-        let shown = result.matches.prefix(maxDisplayedMatches)
-        for match in shown {
-            lines.append("#\(match.index + 1)  位置 \(match.range.location) 长度 \(match.range.length)  \"\(escape(match.text))\"")
-            for group in match.groups {
-                if let text = group.text, let range = group.range {
-                    lines.append("    捕获组 \(group.index): \"\(escape(text))\"  位置 \(range.location) 长度 \(range.length)")
-                } else {
-                    lines.append("    捕获组 \(group.index): 未匹配")
-                }
-            }
-        }
-        if result.matches.count > shown.count {
-            lines.append("…… 共 \(result.matches.count) 个匹配，仅显示前 \(maxDisplayedMatches) 个")
-        }
-        return lines.joined(separator: "\n")
-    }
-
-    private func escape(_ text: String) -> String {
-        text.replacingOccurrences(of: "\\", with: "\\\\")
-            .replacingOccurrences(of: "\n", with: "\\n")
-            .replacingOccurrences(of: "\r", with: "\\r")
-            .replacingOccurrences(of: "\t", with: "\\t")
     }
 }
