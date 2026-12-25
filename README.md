@@ -30,18 +30,20 @@ DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer \
 
 ## 安装
 
-构建正式版，放进「应用程序」，再给命令行建一个链接。更新时重复这几步，先退出正在运行的 DevTools：
+需要 macOS 14 或更高版本、Xcode 和 Node.js 18 或更高版本。在仓库目录里运行：
 
 ```sh
-DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer \
-  /Applications/Xcode.app/Contents/Developer/usr/bin/xcodebuild \
-  -project DevTools.xcodeproj -scheme DevTools -configuration Release \
-  -derivedDataPath build/DerivedData build
-
-rm -rf /Applications/DevTools.app
-ditto build/DerivedData/Build/Products/Release/DevTools.app /Applications/DevTools.app
-ln -sf /Applications/DevTools.app/Contents/MacOS/DevTools ~/.local/bin/devtools
+npm run setup
 ```
+
+它会逐项询问要装什么，没有第三方依赖，不用先运行 `npm install`：
+
+| 内容 | 安装位置 |
+|---|---|
+| 应用和命令行 `devtools`（两者是同一个程序，一起安装） | `/Applications/DevTools.app`、`~/.local/bin/devtools` |
+| 给 Claude Code 用的 skill，装了之后它会主动使用 `devtools` | 所有项目：`~/.claude/skills/devtools/`；单个项目：`<项目>/.claude/skills/devtools/` |
+
+更新时先退出 DevTools，拉取新代码后再运行一次。不想逐项回答时用选项指定，例如 `npm run setup -- --cli --skill`，全部选项见 `npm run setup -- --help`。
 
 ## 使用
 
@@ -78,6 +80,8 @@ devtools cron --text '*/5 9-18 * * 1-5'
 | `DevTools/Services/` | `LicenseService` 预留接口（当前为免费实现） |
 | `DevTools/Tools/` | 47 个工具，每个工具一个子目录（逻辑 + 视图 + `XxxTool.swift`） |
 | `DevToolsTests/` | 每个工具一个 `XxxTests.swift` 测逻辑；`ToolRenderingTests.swift` 把每个工具渲染到窗口里，键入内容并核对界面上的结果；`SmokeTests.swift` 校验 47 个工具全部注册 |
+| `scripts/` | 安装向导 `setup.js` 与它的用例，用 `npm run test:setup` 运行 |
+| `skills/devtools/` | 给 AI agent 的使用说明，由安装向导复制出去 |
 | `build/` | 本机构建产物（可删，重建即恢复） |
 
 ## 工具一览

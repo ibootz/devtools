@@ -1,0 +1,12 @@
+{
+  "name": "devtools",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "setup": "node scripts/setup.js",
+    "test:setup": "node --test scripts/setup.test.js"
+  }
+}
